@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  DEMO-ONLY configuration: Android's <domain> tag does NOT support CIDR
+  notation (192.168.0.0/16 is silently ignored and cleartext stays blocked),
+  so for LAN development we allow cleartext globally in this debug config.
+  Do NOT ship this to production: switch to base-config cleartext="false"
+  plus explicit <domain> entries over HTTPS.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

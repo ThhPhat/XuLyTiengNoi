@@ -1,0 +1,13 @@
+{
+  "name": "Soundbox Chuyển Khoản",
+  "short_name": "Soundbox",
+  "description": "Đọc to giao dịch chuyển khoản trên LAN (LPC+Pitch TTS)",
+  "lang": "vi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d1b2a",
+  "theme_color": "#0d1b2a",
+  "icons": []
+}

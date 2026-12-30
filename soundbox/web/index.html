@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Soundbox Chuyển Khoản</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/styles.css">
+<meta name="theme-color" content="#0d1b2a">
+</head>
+<body>
+<header>
+  <h1>🔊 Soundbox Chuyển Khoản</h1>
+  <div id="conn-state" class="state-dot off" title="SSE"></div>
+</header>
+
+<section id="banner" class="banner hidden"></section>
+
+<section class="card">
+  <button id="btn-unlock" class="btn primary big">Bật loa / Cho phép âm thanh</button>
+  <div id="engine-row" class="row">
+    <label><input type="radio" name="engine" value="lpc" checked> TTS LPC+Pitch (server)</label>
+    <label><input type="radio" name="engine" value="webspeech"> Web Speech API (vi-VN)</label>
+  </div>
+  <div class="row">
+    <label for="vol">Âm lượng</label>
+    <input id="vol" type="range" min="0" max="100" value="90">
+    <span id="queue-len">Queue: 0</span>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Giao dịch gần nhất</h2>
+  <ul id="history" class="history"></ul>
+</section>
+
+<section class="card">
+  <h2>Giả lập tin nhắn ngân hàng</h2>
+  <select id="sim-bank"></select>
+  <textarea id="sim-text" rows="3" placeholder="Nội dung SMS/notification..."></textarea>
+  <div class="row">
+    <button id="btn-send" class="btn">Gửi POST /api/notify</button>
+    <label class="chk"><input type="checkbox" id="sim-force"> force</label>
+  </div>
+  <div id="sim-result" class="mono"></div>
+</section>
+
+<section class="card">
+  <h2>Kiểm thử ASR</h2>
+  <input type="file" id="asr-file" accept="audio/*">
+  <button id="btn-asr" class="btn">Gửi POST /api/asr</button>
+  <div id="asr-result" class="mono"></div>
+</section>
+
+<footer class="mono">
+  <span id="srv-info"></span><br>
+  Lưu ý: thu mic trực tiếp &amp; cài PWA Home Screen cần HTTPS (ngrok/cloudflared/mkcert);
+  trên HTTP LAN, SSE + phát loa + upload WAV vẫn hoạt động bình thường.
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

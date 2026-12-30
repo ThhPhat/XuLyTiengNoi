@@ -1,0 +1,20 @@
+# SpeechProcessing — serverless-style Vietnamese ASR + LPC TTS + Soundbox
+# Python 3.13 system interpreter (no venv). Verified installed versions on this machine:
+#   numpy 2.4.1, scipy 1.16.3, librosa 1.0.1, soundfile 0.14.0 (MP3/OGG/WAV/FLAC decode OK)
+#   pocketsphinx 5.1.1, hmmlearn 0.3.3, scikit-learn 1.8.0, matplotlib 3.10.8
+#   fastapi 0.136.3, uvicorn 0.48.0, sse-starlette 3.4.11, python-multipart 0.0.32
+#   edge-tts 7.4.2, httpx 0.28.1, requests 2.32.5
+# NOT used (absent by policy): torch, pytest, ffmpeg, gtts, SpeechRecognition
+numpy>=2.0
+scipy>=1.11
+librosa>=0.10
+soundfile>=0.12
+pocketsphinx>=5.1.0
+hmmlearn>=0.3.0
+scikit-learn>=1.4
+matplotlib>=3.8
+fastapi>=0.110
+uvicorn>=0.27
+sse-starlette>=2.0
+python-multipart>=0.0.9
+edge-tts>=7.0

@@ -1,0 +1,12 @@
+{
+ "snr_db": 0.01,
+ "rmse": 0.270368,
+ "lsd_db": 4.34,
+ "raw_bytes": 100000,
+ "param_bytes_uncompressed": 21459,
+ "compression_ratio": 4.66,
+ "stability_fixed_frames": 285,
+ "voiced_ratio": 0.997,
+ "mean_f0_hz": 227.1,
+ "npz_bytes": 23435
+}

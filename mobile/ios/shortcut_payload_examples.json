@@ -1,0 +1,47 @@
+{
+  "_comment": "Sample SMS bodies that Shortcuts Automation (iOS) forwards to POST /api/notify. Server behavior: balance excluded, OTP rejected, in/out detected, dedup 30s TTL.",
+  "examples": [
+    {
+      "bank": "VCB",
+      "expect_direction": "in",
+      "expect_amount": 1500000,
+      "body": "VCB: +1,500,000.00 VND GD: 2412 NGUOI GUI CHUYEN TIEN. SD: 12,000,000 VND"
+    },
+    {
+      "bank": "MB",
+      "expect_direction": "in",
+      "expect_amount": 520000,
+      "body": "MBBank: Tai khoan 0021000xxx|GD: +520,000.00 VND|ND: THANH TOAN HOA DON|So du: 3,000,000 VND"
+    },
+    {
+      "bank": "MoMo",
+      "expect_direction": "in",
+      "expect_amount": 100000,
+      "body": "MoMo: Bạn nhận được 100,000đ từ NGUYEN VAN A. So du vi: 500,000đ"
+    },
+    {
+      "bank": "ZaloPay",
+      "expect_direction": "in",
+      "expect_amount": 250000,
+      "body": "ZaloPay: +250.000đ. Nguoi gui: Tran B. So du: 1.100.000đ"
+    },
+    {
+      "bank": "generic",
+      "expect_direction": "in",
+      "expect_amount": 99000,
+      "body": "Ban nhan duoc 99,000 VND chuyen khoan tu NGUYEN VAN C, noi dung TIP CA PHE"
+    },
+    {
+      "bank": "TCB",
+      "expect_direction": "out",
+      "expect_amount": 300000,
+      "reject_announce_by_default": true,
+      "body": "TCB: TK 1903xxxx GD: -300,000 VND CHUYEN KHOAN DEN NGUYEN VAN D. SD: 1,000,000 VND"
+    },
+    {
+      "bank": "VCB",
+      "expect": "otp_rejected",
+      "body": "VCB: Ma xac thuc OTP cua ban la 123456. Khong chia se ma nay voi bat ky ai."
+    }
+  ]
+}
