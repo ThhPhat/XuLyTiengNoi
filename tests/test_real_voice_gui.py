@@ -266,6 +266,57 @@ class TestRealVoiceFolderGuards(unittest.TestCase):
 
 
 class TestImportRealAudio(unittest.TestCase):
+    def test_two_speakers_split_and_playback(self):
+        from unittest.mock import patch
+        from fastapi.testclient import TestClient
+        from soundbox import server
+        from data.import_real_audio import SPEAKERS
+        from common.vi_text import MINIMAL_VOICE_VOCAB
+        from tts.build_unit_bank import build_from_dir
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw = root / "raw"
+            bank = root / "banks" / "vi_lpc_bank.npz"
+            for i, person in enumerate(SPEAKERS):
+                for j, word in enumerate(MINIMAL_VOICE_VOCAB):
+                    folder = raw / person / word
+                    folder.mkdir(parents=True)
+                    for k in range(3):
+                        _tone(folder / f"{k}.wav", 120 + i * 100 + 3 * j + k)
+            import_real_audio(raw, root, require_scope="minimal")
+            entries = json.loads((root / "manifest.json").read_text("utf8"))["entries"]
+            from asr.hmm_map import train_ubm_and_map
+            model = train_ubm_and_map([e for e in entries if e["split"] == "train"], root)
+            self.assertEqual(set(model.word_models), set(MINIMAL_VOICE_VOCAB))
+            self.assertEqual(len({e["path"] for e in entries}), 132)
+            self.assertEqual(len({(e["voice"], e["slug"], e["split"]) for e in entries}), 132)
+            with self.assertRaises(ValueError):
+                build_from_dir(raw, bank)
+            with patch.object(server, "TTS_BANK", bank):
+                client = TestClient(server.app)
+                params = {"text": "Đã nhận 120.000 đồng", "rate": 1.2, "pitch_scale": 0.9}
+                def play(person):
+                    return client.get("/api/tts", params=dict(params, voice=person))
+                audio = []
+                for person in SPEAKERS:
+                    self.assertEqual(play(person).status_code, 503)
+                    build_from_dir(raw / person, bank.parent / person / bank.name)
+                    response = play(person)
+                    self.assertEqual(response.status_code, 200, response.content[:100])
+                    self.assertTrue(response.content.startswith(b"RIFF"))
+                    audio.append(response.content)
+                self.assertNotEqual(*audio)
+                self.assertEqual(play("../bad").status_code, 422)
+                result = client.post("/api/notify", json=dict(params, voice=SPEAKERS[1],
+                    text="VCB: TK +120,000 VND", force=True)).json()
+                self.assertTrue(result["accepted"], result)
+                self.assertEqual(client.get(result["event"]["audio_url"]).content, audio[1])
+            last = raw / SPEAKERS[1] / "mot" / "0.wav"
+            last.write_bytes((raw / SPEAKERS[0] / "mot" / "0.wav").read_bytes())
+            with self.assertRaisesRegex(ValueError, "speaker_02"):
+                import_real_audio(raw, root, require_scope="minimal")
+
     def test_import_dedup_splits_ascii_no_leakage(self):
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / "src"

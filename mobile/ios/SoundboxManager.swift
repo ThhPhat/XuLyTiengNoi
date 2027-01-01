@@ -190,14 +190,15 @@ final class SoundboxManager: NSObject, URLSessionDataDelegate, AVAudioPlayerDele
 
     // MARK: - Direct TTS fetch (GET /api/tts)
 
-    func fetchAndSpeak(text: String) {
+    func fetchAndSpeak(text: String, voice: String = "speaker_01", rate: Double = 1, pitch: Double = 1) {
         var comps = URLComponents(
             url: baseURL.appendingPathComponent("api/tts"),
             resolvingAgainstBaseURL: false)!
         comps.queryItems = [
             URLQueryItem(name: "text", value: text),
-            URLQueryItem(name: "rate", value: "1.0"),
-            URLQueryItem(name: "pitch_scale", value: "1.0"),
+            URLQueryItem(name: "voice", value: voice),
+            URLQueryItem(name: "rate", value: String(rate)),
+            URLQueryItem(name: "pitch_scale", value: String(pitch)),
         ]
         currentSpeech = text
         let task = sseSession.downloadTask(with: comps.url!) { [weak self] location, _, error in

@@ -1,125 +1,61 @@
-# SpeechProcessing — Vietnamese ASR + LPC/Pitch TTS + Bank-Transfer Soundbox
+# Speech Lab
 
-Toàn bộ pipeline tiếng Việt chạy trên **Python 3.13 hệ thống** (không `torch`,
-không `pytest`, không `ffmpeg`, không SphinxTrain): PocketSphinx 5.1.1 (en-us)
-+ hmmlearn UBM-MAP + sklearn MLP cho ASR; LPC (Levinson-Durbin tự viết) +
-YIN/CMNDF pitch + vocoder overlap-add cho TTS; FastAPI + SSE + PWA cho Soundbox.
+Speech Lab nhận dạng từ tiếng Việt và đọc thông báo nhận tiền bằng một trong hai giọng nam. Ví dụ, với giao dịch **+125.000 VND**, loa đọc “Đã nhận một trăm hai mươi lăm nghìn đồng”.
 
-## Cấu trúc
+## Chạy trên máy tính
 
-```
-common/   audio_io (WAV/MP3 -> float32 mono 16 kHz), vi_text (số -> chữ, slug ASCII)
-data/     real_voice/ (giọng người thật: raw/<slug>/ + train/val/test) + import_real_audio.py
-          + build_dataset.py (legacy AI builder); speech_vi/ + tts_bank/ ĐÃ GỠ BỎ
-asr/      build_lexicon_lm, features (39-dim MFCC+CMVN), hmm_map (Bakis + MAP),
-          mlp_rescorer, sphinx_decoder, train_eval, recognize — models/ + reports/ ĐÃ GỠ BỎ
-tts/      lpc_core, pitch_vuv, vocoder, resynthesize, build_unit_bank, synthesize
-soundbox/ parser.py, server.py (FastAPI+SSE), web/ (PWA)
-mobile/   android/ (Kotlin, CHƯA build APK vì thiếu Gradle) + ios/ (Shortcuts + Swift)
-tests/    6 unittest files + run_smoke.py
-```
-
-**Đã gỡ toàn bộ dữ liệu ảo** (`data/speech_vi/`, `data/tts_bank/` gồm
-`vi_lpc_bank.npz`, `asr/models/`, `asr/reports/`, `tts/outputs/demo_tts.wav`):
-từ giờ train chỉ dùng **giọng người thật** trong `data/real_voice/raw/<slug>/`
-(**22 thư mục** khớp 100% `MINIMAL_VOICE_VOCAB` trong `common/vi_text.py` — bộ từ
-tối giản cho câu loa "Đã nhận <số tiền> đồng"; `ASR_VOCAB` 25 từ và `ALL_WORDS`
-61 từ vẫn giữ nguyên trong code để tương thích ngược). Quy cách WAV + bảng 22 từ
-kèm thanh điệu + số file nên thu: **`data/real_voice/README.md`**.
-`tts/outputs/trial_*` giữ nguyên vì sinh từ `../trial.wav` thật. Khi chưa
-train lại: `/health` báo `tts_ready: false`, Soundbox trả 503 cho `/api/tts`
-và `tts_unavailable` cho `/api/notify` — đó là hành vi trung thực, không phải lỗi.
-
-## Lệnh chạy
-
-### 1) Thu âm + train từ giọng thật (khuyến nghị — 100% không AI)
+Dùng Python 3.13 có Tkinter. Mở PowerShell tại thư mục `Final` chứa `gui.py`. Lần đầu chạy, cài các thư viện sau. GUI dùng `sounddevice` để thu và phát âm thanh.
 
 ```powershell
-python gui.py                                                  # tab "Thu âm giọng thật & Train" (mặc định 22 từ tối giản)
-python -m data.import_real_audio --src data/real_voice/raw --out data/real_voice
-python -m asr.build_lexicon_lm --data-dir data/real_voice --models-dir asr/models_real
-python -m asr.train_eval --data-dir data/real_voice --models-dir asr/models_real --reports-dir asr/reports_real --skip-trial
-python -m tts.build_unit_bank --from-dir data/real_voice/raw --out data/tts_bank/vi_lpc_bank_real.npz
+python -m pip install -r requirements.txt sounddevice httpx
+python gui.py
 ```
 
-Bộ tối giản 22 từ (`MINIMAL_VOICE_VOCAB`) là mặc định; câu loa là
-"Đã nhận <số tiền> đồng" (vd: "Đã nhận một trăm hai mươi nghìn đồng"). Muốn đọc
-thêm tên ngân hàng/câu dài hơn: tạo lại folder `raw/<slug>/` theo
-`common/vi_text.py:ALL_WORDS` rồi thu thêm (quy cách + bảng 22 từ kèm thanh điệu:
-`data/real_voice/README.md`).
-Nếu muốn Soundbox dùng ngay bank giọng thật: xuất `--out data/tts_bank/vi_lpc_bank.npz`
-hoặc chọn "Ghi đè data/tts_bank/vi_lpc_bank.npz" trên GUI.
+Các lần sau chỉ cần chạy `python gui.py`.
 
-### 2) Công cụ khác
+| Mục trong Speech Lab | Cách sử dụng |
+|---|---|
+| **Thu mẫu** | Chọn micro, **Nam 1** hoặc **Nam 2**, rồi chọn từ. Nhấn **F8** để thu, **F9** để sang từ tiếp theo. |
+| **Huấn luyện** | Chọn **22 từ thông báo**, bật tạo hai giọng LPC rồi bấm **Bắt đầu huấn luyện** khi cả hai người đủ mẫu. |
+| **Nhận dạng** | Chọn **Giọng thật (asr/models_real)**, thu thử một từ hoặc mở WAV, chọn chế độ và bấm **Nhận dạng**. |
+| **Đọc thông báo** | Nhập câu có số tiền hoặc chọn mức tiền mẫu. Chọn giọng và bấm **Nghe thông báo**. |
+
+Mỗi người thu **22 từ × 20 lần = 440 file WAV**. Xem [danh sách từ, cách nhập WAV và lệnh huấn luyện](data/real_voice/README.md). Bản ghi ở mục **Nhận dạng** chỉ dùng để thử.
+
+## Mô hình và kết quả
+
+| Chế độ | Cách xử lý |
+|---|---|
+| `hmm` | Nhận dạng từ đơn bằng đặc trưng MFCC và Gaussian HMM thích nghi theo từng từ bằng MAP. |
+| `hybrid` | Kết hợp điểm HMM với mạng MLP. Cả hai học từ bản ghi của hai người. |
+| `baseline` | Dùng PocketSphinx với cấu hình cơ sở. |
+| `adapted` | Dùng PocketSphinx với từ điển nhiều cách phát âm và tham số giải mã đã tinh chỉnh. |
+
+Cả hai chế độ PocketSphinx dùng mô hình âm học `en-us`. Quy trình huấn luyện cập nhật từ điển, mô hình ngôn ngữ và cấu hình giải mã, không huấn luyện lại mô hình âm học này.
+
+- `asr/models_real/` chứa mô hình nhận dạng chung, từ điển và cấu hình.
+- `asr/reports_real/summary.md` và `metrics.json` trong cùng thư mục ghi kết quả đánh giá. Dùng các số liệu này để so sánh bốn chế độ.
+- `data/tts_bank/speaker_01/` và `data/tts_bank/speaker_02/` chứa tham số LPC, cao độ và năng lượng cho từng giọng. Mỗi bộ gồm `vi_lpc_bank.npz` và `vi_lpc_bank.json`.
+
+## Phát thông báo trên điện thoại
+
+Sau khi tạo hai bộ giọng, chạy lệnh sau từ `Final` và giữ cửa sổ máy chủ mở.
 
 ```powershell
-python -m asr.recognize --wav ../trial.wav --mode adapted --json
-python -m tts.resynthesize --wav ../trial.wav --out-dir tts/outputs --order 14
 python -m soundbox.server --host 0.0.0.0 --port 8000
-python -m unittest discover -s tests -p "test_*.py" -v
+```
+
+1. Mở [trạng thái máy chủ](http://127.0.0.1:8000/health) trên máy tính. Trường `voices` cần có `speaker_01` và `speaker_02` để nghe được cả hai giọng.
+2. Kết nối điện thoại cùng mạng với máy tính. Xem trường `url` trong [thông tin máy chủ](http://127.0.0.1:8000/api/info) để lấy địa chỉ dùng trên điện thoại, ví dụ `http://192.168.1.10:8000`.
+3. Mở địa chỉ đó trên trình duyệt, bấm **Bật loa / Cho phép âm thanh**, chọn **TTS LPC+Pitch (server)** và **Nghe thử LPC**.
+4. Trong **Giả lập tin nhắn ngân hàng**, thử `VCB: TK +125,000 VND` rồi bấm **Gửi POST /api/notify**. Máy chủ mặc định bỏ qua giao dịch chuyển đi, mã OTP và tin trùng.
+
+Để tự động phát khi có tin nhắn, xem [Soundbox cho Android](mobile/android/README.md) hoặc [Phím tắt trên iPhone](mobile/ios/README.md). Dùng mạng nội bộ tin cậy vì nội dung thông báo được gửi đến máy chủ qua HTTP.
+
+## Kiểm tra dự án
+
+```powershell
 python tests/run_smoke.py
 ```
 
-(`python -m data.build_dataset` và `python -m tts.build_unit_bank` online là builder
-legacy dùng edge_tts/formant — KHÔNG thuộc luồng giọng thật no-AI.)
-
-## Số liệu thực nghiệm (LỊCH SỬ — log chạy thật vòng 2, 2026-12-28, không bịa)
-
-> **Lưu ý:** các số liệu dưới đây đo trên dataset ảo `data/speech_vi/` và model
-> `asr/models/` **đã gỡ bỏ**, nên chỉ là lịch sử trước khi dọn data ảo — không phản
-> ánh model hiện có trong repo. Chạy lại luồng giọng thật (mục "Lệnh chạy") để có số liệu mới.
-
-### Dataset (`data/speech_vi/manifest.json` — đã gỡ)
-- **436 utterances**: train 270 / val 58 / test 58 / test_noisy 50; **source = `mixed`**
-  (19 edge_tts + 417 synthetic_fallback — edge_tts bị rate-limit theo IP, circuit
-  breaker mở với close code 1006).
-- **Anti-leakage đã kiểm chứng bằng SHA-256**: 0 file clean word WAV trùng byte
-  giữa train/val/test (fallback seed gồm text+voice+rate+pitch+group; unit 'năm'/'lăm'
-  được phân biệt bằng rng jitter). `cross_voice_available: false` (trung thực —
-  edge_tts không đủ mẫu ở cả train và test cho 2 giọng).
-- manifest tách `slug` (ASCII, dùng cho dict/JSGF/HMM) và `text` (tiếng Việt có dấu).
-
-### ASR (`asr/reports/metrics.json`, `summary.md` — đã gỡ) — token space: slug, đã lọc `<s>/</s>/<sil>`
-| System | test_clean words | test_noisy words |
-|---|---|---|
-| pocketsphinx_baseline | WER 0.98 / EM 0.04 | WER 0.96 / EM 0.04 |
-| pocketsphinx_adapted | WER 1.00 / EM 0.00 | WER 1.00 / EM 0.00 |
-| hmmlearn_bakis_map | WER 0.92 / EM 0.08 | WER 0.92 / EM 0.08 |
-| hybrid_plus_mlp | WER 0.88 / EM 0.12 | WER 0.88 / EM 0.12 |
-
-- Kết quả gần random là **trung thực**: audio fallback formant không intelligible
-  với AM en-us, và leakage vòng 1 (45/54 hash group trùng) đã bị loại bỏ —
-  val_acc hybrid giảm từ 0.333 (leak) về 0.100 (no-leak). Confusion matrix có
-  cột `<OOV/EMPTY>` (không còn giả đường chéo). UBM-MAP dùng posteriors của UBM
-  (Gauvain-Lee), 25/25 từ adapt thành công.
-- trial.wav smoke: baseline `[SPEECH] tu` (213 ms), adapted `''` (84 ms).
-
-### TTS (`tts/outputs/metrics.json`) — artifact tái tạo SAU khi sửa toàn bộ tts/
-- Resynthesis order 14: **SNR 0.01 dB, RMSE 0.2704, LSD 4.34 dB, nén 4.66x**,
-  voiced_ratio 0.997, mean F0 227.1 Hz, stability_fixed_frames 285
-  (khớp recompute độc lập của reviewer — không còn stale).
-- demo_tts.wav: 3.505 s, OOV 0; bank 61 units — `khach/trieu/ty` không còn
-  voiced_ratio 0.0, `tai/bay` không còn tụt 70 Hz (YIN 2 ngưỡng + local-min dip).
-
-### Soundbox (chạy thật trên 127.0.0.1:8765, vòng 1; vòng 2 kiểm bằng TestClient)
-- SSE `text/event-stream` + `event: connected`; notify VCB 1,500,000đ → accepted
-  + WAV RIFF phát lại được. **Outgoing + announce_outgoing=false bị từ chối**
-  (`accepted: false, reason: "outgoing_transfer"`), OTP "Mã xác thực" có dấu bị lọc.
-
-## Giới hạn đã biết (trung thực)
-- edge_tts bị rate-limit theo IP trong lần chạy này -> dataset chủ yếu là
-  synthetic_fallback; chạy lại khi mạng ổn sẽ ghi đè bằng audio edge_tts.
-- ASR trên synthetic audio: English AM + audio không intelligible — số liệu
-  chỉ minh họa pipeline, không phải chất lượng ASR tiếng Việt thực.
-- `mobile/android/` **chưa build APK** (máy không có Gradle/SDK); `SoundboxManager.swift`
-  **chưa compile** (không có Xcode). Cả hai chỉ được kiểm tra tĩnh (XML/JSON parse).
-- Thu mic trực tiếp trên PWA + cài Home Screen cần HTTPS (ngrok/cloudflared/mkcert).
-- SphinxTrain `bw`/`map_adapt` không có trên Windows — acoustic adaptation dùng
-  UBM-MAP trên GaussianHMM (`asr/hmm_map.py`), không phải MLLR thật.
-
-## Bảo mật Soundbox
-CORS qua `SOUNDBOX_CORS_ORIGINS` (mặc định `*`, `allow_credentials=False`);
-`/api/notify` dùng Pydantic model (text > 500 -> 422), `/api/tts` <= 400,
-`/api/asr` đọc theo chunk tối đa 5 MB (+1) và decode trong `asyncio.to_thread`;
-`/api/audio/{id}` chỉ nhận hex/UUID từ dict bộ nhớ (không đọc path user);
-frontend render bằng `textContent` (không `innerHTML` với dữ liệu ngoài).
+Lệnh này chạy bộ kiểm thử Python và kiểm tra API, giao diện web, cấu trúc thư mục ghi âm cùng các tệp kết quả có sẵn. Các mục `SKIP` chưa được kiểm tra.

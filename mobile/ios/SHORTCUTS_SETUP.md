@@ -1,56 +1,13 @@
-# Cấu hình iOS Shortcuts Automation (iOS 17/18) — đọc to giao dịch ngân hàng
+# Phát SMS chuyển tiền bằng Phím tắt trên iPhone
 
-## Bước cấu hình (một lần)
+1. Tạo tự động hóa Tin nhắn, chọn người gửi ngân hàng hoặc điều kiện nội dung phù hợp, chọn chạy ngay. Dùng cùng Wi-Fi với máy chủ.
+2. Thêm thao tác Lấy nội dung URL, POST đến http://<IP-PC>:8000/api/notify. Chọn phần thân JSON và nhập các trường sau. Chèn biến nội dung tin nhắn vào text.
 
-1. Mở app **Shortcuts (Phím tắt)** → tab **Automation (Tự động hóa)** → **+**.
-2. Chọn **New Automation** → tìm **Message (Tin nhắn)**.
-3. Bật **Run Immediately (Chạy ngay lập tức)**, tắt *Ask Before Running*.
-4. Điều kiện: **Message Contains** — thêm 3 từ khóa: `VND`, `nhận`, `chuyển khoản`.
-5. **Next** → New Blank Shortcut → thêm các action sau theo thứ tự:
+~~~json
+{"text":"<nội dung tin nhắn>", "source":"ios-shortcuts", "voice":"speaker_02", "rate":1.0, "pitch_scale":1.0}
+~~~
 
-### Action 1 — đẩy SMS lên server (để mọi thiết bị cùng phát)
+3. Dùng thao tác Lấy giá trị từ điển để đọc accepted. Chỉ khi kết quả đúng, lấy event rồi lấy audio_url từ event. Ghép http://<IP-PC>:8000 với đường dẫn này, tải bằng GET rồi dùng Phát âm thanh. Khi accepted sai hãy dừng, kể cả khi gặp SMS trùng hoặc thiếu bộ giọng.
+4. Đổi voice thành speaker_01 cho Nam 1 hoặc speaker_02 cho Nam 2. Tốc độ từ 0.6 đến 1.6, cao độ từ 0.7 đến 1.4. Các lựa chọn trong Safari chỉ áp dụng cho web. Chọn một nơi phát để tránh nghe hai lần.
 
-```
-Get Contents of URL
-  URL:        http://<LAN_IP>:8000/api/notify
-  Method:     POST
-  Headers:    Content-Type: application/json
-  Request Body: JSON
-    { "text": "<Shortcuts > Message Body>", "source": "ios-shortcuts" }
-```
-
-- Trong JSON body, dùng biến **Shortcut Input → Message Body** cho `text`
-  (chọn "Select Variable" → chèn `Shortcut Input`).
-
-### Action 2 — phát loa trực tiếp từ URL TTS
-
-```
-Get Contents of URL
-  URL: http://<LAN_IP>:8000/api/tts?text=<same text>
-  Method: GET
-→ Play Sound (action mặc định của Shortcuts)
-```
-
-## Kiểm tra sau khi cấu hình
-
-- [ ] **Mute switch** gạt sang chế độ chuông (không im lặng).
-- [ ] **Âm lượng Media** > 30% (nút âm lượng khi đang phát).
-- [ ] **Focus Mode** (Không làm phiền) không chặn Shortcuts.
-- [ ] PC đã chạy `python -m soundbox.server --host 0.0.0.0 --port 8000` và
-      điện thoại cùng mạng WiFi với PC.
-- [ ] Gửi thử một SMS test (hoặc dùng `shortcut_payload_examples.json` để
-      hiểu payload server chấp nhận).
-
-## Payload mẫu server chấp nhận
-
-Xem `shortcut_payload_examples.json` — gồm VCB, MB, MoMo, ZaloPay, generic.
-Server loại trừ số dư (`SD:`), từ chối OTP, phân biệt in/out, dedup 30s.
-
-## Giới hạn đã biết
-
-- Automation Message chỉ bắt **SMS/iMessage mặc định** — không đọc notification.
-- URL phải là **HTTP LAN** — Safari/Shortcuts cho phép `Get Contents of URL`
-  qua HTTP; nếu iOS từ chối, dùng HTTPS (ngrok/cloudflared) hoặc dựng HTTPS
-  cục bộ với mkcert.
-- Mỗi Automation chạy cần mạng tới server; khi offline, Action 2 có thể phát
-  TTS lỗi — kiểm tra `Play Sound` trước đó vẫn phát âm thanh hệ thống.
+Thử với SMS báo nhận tiền và kiểm tra số tiền đọc ra. Cần xác nhận trên iPhone thật.

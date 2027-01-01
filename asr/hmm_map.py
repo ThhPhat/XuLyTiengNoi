@@ -45,7 +45,9 @@ def make_bakis_hmm(n_comp: int = N_COMPONENTS, n_features: int = 13, seed: int =
     model = _hmm.GaussianHMM(
         n_components=n_comp, covariance_type="diag", n_iter=60, tol=1e-3,
         min_covar=MIN_COVAR, random_state=seed,
-        init_params="mc", params="tmc",
+        init_params="mc", params="tmc", transmat_prior=1.0 + transmat,
+        # Keep unoccupied states finite on short, nearly constant recordings.
+        means_weight=1e-3, covars_weight=1.01,
     )
     model.startprob_ = startprob
     model.transmat_ = transmat
@@ -104,16 +106,17 @@ def train_ubm_and_map(train_entries: list[dict], base_dir: Path, seed: int = 42)
     all_frames, per_word = _frames_from_entries(train_entries, base_dir)
     if not all_frames:
         raise RuntimeError("no usable train audio for UBM")
+    lengths = [len(frames) for frames in all_frames]
     X = np.concatenate(all_frames, axis=0)
     print(f"  [hmm_map] UBM training on {X.shape[0]} frames x {X.shape[1]} dims")
     ubm = make_bakis_hmm(n_comp=N_COMPONENTS, n_features=X.shape[1], seed=seed)
     try:
-        ubm.fit(X)
+        ubm.fit(X, lengths)
     except ValueError as exc:
         print(f"  [hmm_map] UBM fit strict issue ({exc}); retry with smaller floor")
         ubm = make_bakis_hmm(n_comp=N_COMPONENTS, n_features=X.shape[1], seed=seed)
         ubm.min_covar = 1e-2
-        ubm.fit(X)
+        ubm.fit(X, lengths)
 
     model = UBMMAPModel(ubm=ubm, word_list=sorted(per_word.keys()))
     mu0 = ubm.means_.copy()  # (n_comp, n_features)
@@ -122,7 +125,7 @@ def train_ubm_and_map(train_entries: list[dict], base_dir: Path, seed: int = 42)
         try:
             # Gauvain-Lee UBM-MAP: adapt the UBM itself with the word's frames,
             # using UBM posteriors so state k aligns exactly with mu0[k].
-            post = ubm.predict_proba(Xw)  # (T, n_comp)
+            post = ubm.predict_proba(Xw, [len(f) for f in flist])  # (T, n_comp)
             n_k = post.sum(axis=0)  # (n_comp,)
             xbar = (post.T @ Xw) / np.maximum(n_k[:, None], 1e-10)
             mu_w = (n_k[:, None] * xbar + TAU * mu0) / (n_k[:, None] + TAU)
@@ -136,9 +139,14 @@ def train_ubm_and_map(train_entries: list[dict], base_dir: Path, seed: int = 42)
             if cv.ndim == 3:
                 cv = np.stack([np.diag(cv[k]) for k in range(cv.shape[0])], axis=0)
             m.covars_ = cv.copy()
+            if not np.isfinite(m.score(flist[0])):
+                raise ValueError("Non-finite HMM score")
             model.word_models[word] = m
         except Exception as exc:  # noqa: BLE001
-            print(f"  [hmm_map] MAP adapt skipped for '{word}': {type(exc).__name__}: {exc}")
+            raise RuntimeError(f"Cannot train HMM for {word}: {exc}") from exc
+    missing = {e.get("slug") or e["text"] for e in train_entries} - set(model.word_models)
+    if missing:
+        raise RuntimeError(f"No usable frames for {sorted(missing)}")
     print(f"  [hmm_map] MAP-adapted HMMs for {len(model.word_models)}/{len(model.word_list)} words (tau={TAU})")
     return model
 

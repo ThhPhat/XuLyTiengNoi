@@ -7,7 +7,7 @@ deterministically per slug so NO identical recording ever leaks across splits.
 
 Target layout (100% ASCII paths):
     data/real_voice/
-      raw/<slug>/<slug>_<YYYYMMDD_HHMMSS_fff>.wav   # untouched original takes
+      raw/<speaker>/<slug>/<slug>_<YYYYMMDD_HHMMSS_fff>.wav   # untouched original takes
       train/<slug>_<idx:03d>.wav                    # split outputs (rewritten)
       val/<slug>_<idx:03d>.wav
       test/<slug>_<idx:03d>.wav
@@ -46,6 +46,7 @@ from common.vi_text import ALL_WORDS, ASR_VOCAB, MINIMAL_VOICE_VOCAB  # noqa: E4
 REAL_DATA_DIR = ROOT / "data" / "real_voice"
 MIN_DURATION_S = 0.15
 MIN_RMS = 1e-4
+SPEAKERS = ("speaker_01", "speaker_02")
 SPLIT_DIRS = ("train", "val", "test")
 
 DIGIT_SLUGS = ["khong", "mot", "hai", "ba", "bon", "nam", "sau", "bay", "tam", "chin"]
@@ -141,7 +142,8 @@ def _raw_content_hashes(raw: Path) -> set[str]:
 
 
 def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
-                      seed: int = 42, copy_to_raw: bool = False) -> dict:
+                      seed: int = 42, copy_to_raw: bool = False, speaker: str | None = None,
+                      require_scope: str | None = None, minimum: int = 3) -> dict:
     """Import a folder of real-voice WAVs into out_dir with anti-leakage split.
 
     - Reads every source file via read_bytes() -> load_audio (safe for Vietnamese
@@ -151,7 +153,7 @@ def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
     - Splits per slug deterministically with `seed`; rewrites ONLY the .wav files
       inside train/, val/, test/ (raw/ is never touched or deleted).
     - copy_to_raw=True also archives each new (hash-unseen) file under
-      raw/<slug>/ so GUI counters and the Train step can reuse them.
+      raw/<speaker>/<slug>/ so GUI counters and the Train step can reuse them.
     """
     src = Path(src_dir)
     out = Path(out_dir)
@@ -164,7 +166,9 @@ def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
     raw_hash_seen = _raw_content_hashes(out / "raw") if copy_to_raw else set()
 
     # ---- scan + validate + dedup -------------------------------------------------
-    per_slug: dict[str, list[dict]] = {}
+    if speaker and speaker not in SPEAKERS:
+        raise ValueError("Unknown speaker")
+    per_slug: dict[tuple[str, str], list[dict]] = {}
     skipped: list[dict] = []
     duplicates_removed = 0
     seen_content: dict[str, str] = {}  # pcm16 hash -> first source name
@@ -194,7 +198,11 @@ def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
                             "reason": f"duplicate of {seen_content[content_hash]} (sha256 match)"})
             continue
         seen_content[content_hash] = p.name
-        per_slug.setdefault(slug, []).append({
+        voice = next((part for part in p.relative_to(src).parts[:-1] if part in SPEAKERS),
+                     src.name if src.name in SPEAKERS else speaker or "real_human")
+        if require_scope and voice not in SPEAKERS:
+            raise ValueError(f"Thiếu thư mục người thu cho {p}")
+        per_slug.setdefault((slug, voice), []).append({
             "path": p, "sig": sig, "raw_bytes": raw_bytes,
             "content_hash": content_hash,
         })
@@ -204,10 +212,10 @@ def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
     if copy_to_raw:
         now = datetime.now()
         ts_base = f"{now:%Y%m%d_%H%M%S}_{now.microsecond // 1000:03d}"  # ms: no same-second clash
-        for slug in sorted(per_slug.keys()):
-            rdir = out / "raw" / slug
+        for slug, voice in sorted(per_slug):
+            rdir = out / "raw" / (voice if voice in SPEAKERS else "") / slug
             rdir.mkdir(parents=True, exist_ok=True)
-            for i, item in enumerate(per_slug[slug]):
+            for i, item in enumerate(per_slug[slug, voice]):
                 if item["content_hash"] in raw_hash_seen:
                     continue  # identical normalized content already archived
                 fpath = rdir / f"{slug}_{ts_base}_{i:03d}.wav"
@@ -218,6 +226,13 @@ def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
                 fpath.write_bytes(item["raw_bytes"])
                 raw_hash_seen.add(item["content_hash"])
                 copied_to_raw += 1
+
+    if require_scope:
+        for person in SPEAKERS:
+            counts = {word: len(items) for (word, v), items in per_slug.items() if v == person}
+            ready, missing, _ = check_training_readiness(counts, require_scope, minimum)
+            if not ready:
+                raise ValueError(f"{person}: thiếu mẫu hợp lệ sau lọc trùng: {missing}")
 
     # ---- clear ONLY old split wavs (raw/ untouched) -------------------------------
     for d in SPLIT_DIRS:
@@ -233,15 +248,16 @@ def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
     counts_by_slug: dict[str, int] = {}
     warnings: list[str] = []
 
-    for slug in sorted(per_slug.keys()):
-        items = sorted(per_slug[slug], key=lambda it: (it["path"].name, str(it["path"])))
+    for slug, voice in sorted(per_slug):
+        items = sorted(per_slug[slug, voice], key=lambda it: (it["path"].name, str(it["path"])))
         n = len(items)
-        counts_by_slug[slug] = n
+        counts_by_slug[slug] = counts_by_slug.get(slug, 0) + n
         n_test, n_val, w = _split_sizes(n)
         warnings.extend(f"{slug}: {msg}" for msg in w)
         rng = random.Random(_stable_seed(f"{seed}|{slug}"))
         order = list(range(n))
         rng.shuffle(order)
+        prefix = f"{voice}_{slug}" if voice in SPEAKERS else slug
         assign: list[str] = ["train"] * n
         for j in range(n_test):
             assign[order[j]] = "test"
@@ -250,10 +266,10 @@ def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
         counters = {"train": 0, "val": 0, "test": 0}
         for item, split in zip(items, assign):
             counters[split] += 1
-            fname = f"{slug}_{counters[split]:03d}.wav"
+            fname = f"{prefix}_{counters[split]:03d}.wav"
             rel = str(Path(split) / fname)
             save_wav(out / rel, item["sig"], TARGET_SR)
-            eid = f"{split}_{slug}_{counters[split]:03d}"
+            eid = f"{split}_{prefix}_{counters[split]:03d}"
             split_ids[split].append(eid)
             entries.append({
                 "id": eid,
@@ -262,7 +278,7 @@ def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
                 "text": ASR_VOCAB[slug],
                 "words": [ASR_VOCAB[slug]],
                 "type": "word",
-                "voice": "real_human",
+                "voice": voice,
                 "rate": "natural",
                 "pitch": "natural",
                 "snr_db": None,
@@ -275,7 +291,7 @@ def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
         "created_at": datetime.now().astimezone().isoformat(),
         "source": "real_voice",
         "sources_used": ["real_voice"],
-        "voices": ["real_human"],
+        "voices": sorted({e["voice"] for e in entries}),
         "sr": TARGET_SR,
         "cross_voice_available": False,
         "splits": {
@@ -308,7 +324,7 @@ def import_real_audio(src_dir: str | Path, out_dir: str | Path = REAL_DATA_DIR,
 
 
 def count_raw_samples(raw_dir: str | Path = REAL_DATA_DIR / "raw") -> dict[str, int]:
-    """Count recorded raw samples per slug (supports raw/<slug>/ and flat raw/)."""
+    """Count recorded raw samples per slug (supports raw/<speaker>/<slug>/ and flat raw/)."""
     raw = Path(raw_dir)
     counts: dict[str, int] = {}
     if not raw.exists():
@@ -349,11 +365,14 @@ def main() -> None:
     ap.add_argument("--src", required=True, help="folder containing real .wav recordings")
     ap.add_argument("--out", default=str(REAL_DATA_DIR), help="output dataset dir (default data/real_voice)")
     ap.add_argument("--seed", type=int, default=42, help="deterministic split seed (default 42)")
-    ap.add_argument("--copy-to-raw", action="store_true", help="also archive new files under raw/<slug>/")
+    ap.add_argument("--copy-to-raw", action="store_true", help="also archive new files under raw/<speaker>/<slug>/")
     ap.add_argument("--json", action="store_true", help="print machine-readable JSON summary")
+    ap.add_argument("--require-scope", choices=["minimal", "digits", "all"])
+    ap.add_argument("--minimum", type=int, default=3)
     args = ap.parse_args()
 
-    summary = import_real_audio(args.src, args.out, seed=args.seed, copy_to_raw=args.copy_to_raw)
+    summary = import_real_audio(args.src, args.out, seed=args.seed, copy_to_raw=args.copy_to_raw,
+                                require_scope=args.require_scope, minimum=max(3, args.minimum))
     if args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=1))
     else:

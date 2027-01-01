@@ -28,6 +28,27 @@
   var playQueue = [];      // FIFO of {speech, audioUrl}
   var playing = false;
   var engineLpc = true;
+  var settings = {};
+  ["voice", "rate", "pitch_scale"].forEach(function (key) {
+    var input = document.getElementById(key);
+    var saved = localStorage.getItem("soundbox." + key);
+    if (saved) input.value = saved;
+    function update() {
+      settings[key] = key === "voice" ? input.value : Number(input.value);
+      if (key !== "voice") input.nextElementSibling.textContent = settings[key].toFixed(1) + "×";
+      localStorage.setItem("soundbox." + key, input.value);
+    }
+    input.addEventListener("input", update);
+    update();
+  });
+  function voiceUrl(text) {
+    return "/api/tts?" + new URLSearchParams(Object.assign({text: text}, settings));
+  }
+  document.getElementById("preview").onclick = function () {
+    speakLpc(voiceUrl("Đã nhận 120.000 đồng")).catch(function () {
+      alert("Không phát được giọng đã chọn. Kiểm tra bộ giọng trên máy chủ.");
+    });
+  };
 
   var SIM_PRESETS = {
     VCB: "VCB: +1,500,000 VND. GD: 2412 NGUOI GUI CHUYEN TIEN. SD: 12,000,000 VND",
@@ -192,7 +213,7 @@
       var ev;
       try { ev = JSON.parse(msg.data).data; } catch (e) { return; }
       addHistory(ev);
-      enqueue({ speech: ev.speech_text, audioUrl: ev.audio_url });
+      enqueue({ speech: ev.speech_text, audioUrl: Object.keys(settings).every(function (k) { return settings[k] === ev[k]; }) ? ev.audio_url : voiceUrl(ev.speech_text) });
     });
   }
 
@@ -218,7 +239,7 @@
     fetch("/api/notify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(Object.assign(body, settings)),
     }).then(function (r) { return r.json(); }).then(function (j) {
       els.simResult.textContent = JSON.stringify(j, null, 1);
     }).catch(function (e) {

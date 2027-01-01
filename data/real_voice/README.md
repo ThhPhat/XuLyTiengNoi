@@ -1,114 +1,74 @@
-# Ghi âm giọng thật — `data/real_voice/` (bộ 22 từ tối giản)
+# Thu âm 22 từ và huấn luyện hai giọng
 
-## 1. Tổng quan
+Mỗi file WAV chứa **một lần đọc một từ**. Mỗi người thu 20 bản khác nhau cho mỗi từ, tổng cộng 440 file mỗi người và 880 file cho cả nhóm.
 
-Dự án đã **gỡ bỏ toàn bộ dữ liệu/model ảo** (`data/speech_vi/`, `data/tts_bank/`,
-`asr/models/`, `asr/reports/`, `tts/outputs/demo_tts.wav`). Từ giờ toàn bộ dữ liệu
-train phải là **giọng người thật**, đặt trong `data/real_voice/raw/<slug>/`.
+## Thu bằng Speech Lab
 
-- **22 thư mục `<slug>`** khớp 100% `MINIMAL_VOICE_VOCAB` trong `common/vi_text.py`
-  (một tập con của `ASR_VOCAB`; `ASR_VOCAB` 25 từ và `ALL_WORDS` 61 từ vẫn giữ nguyên
-  trong code để tương thích ngược).
-- Mỗi thư mục có `README.md` riêng ghi rõ từ tiếng Việt, thanh điệu, số file nên thu
-  và lưu ý đọc.
-- Pipeline **100% không AI**: không dùng edge_tts/formant để sinh dữ liệu train.
+1. Chạy `python gui.py` từ thư mục `Final`. Trong **Thu mẫu**, chọn micro và đúng người thu, **Nam 1** hoặc **Nam 2**.
+2. Chọn từ trong bảng, giữ thời lượng 2 giây rồi bấm **Thu mẫu** hoặc **F8**. Chờ đồng hồ đếm ngược xuất hiện, đọc từ trên màn hình một lần và để máy tự dừng. Nhấn F8 lần nữa nếu cần dừng sớm.
+3. Dùng **Nghe lại** để kiểm tra. Nếu đọc sai, bấm **Xóa mẫu vừa thu** trước khi chuyển từ hoặc đổi người.
+4. Thu đến khi đạt 20 mẫu. Nhấn **F9** để sang từ sau hoặc **Từ chưa đạt** để tìm từ còn thiếu so với mục tiêu.
+5. Đổi người thu và lặp lại. Nếu thu trên hai máy, ghép hai thư mục `speaker_01` và `speaker_02` vào cùng thư mục `raw/` trước khi huấn luyện.
 
-> **Câu phát ra loa tối giản: "Đã nhận `<số tiền>` đồng"** (vd: `Đã nhận một trăm
-> hai mươi nghìn đồng`, `Đã nhận hai triệu năm trăm nghìn đồng`). Sau này muốn đọc
-> thêm tên ngân hàng/câu dài hơn thì mới cần thu thêm `duoc`, `chuyen`, `khoan` và
-> 36 từ phụ `TTS_EXTRA_WORDS` (tạo lại thư mục `raw/<slug>/` theo
-> `common/vi_text.py:ALL_WORDS` rồi thu bình thường).
+## Dùng WAV có sẵn
 
-## 2. Yêu cầu kỹ thuật mỗi file WAV
+Chép file vào đúng thư mục trong bảng dưới đây. Ví dụ, Nam 1 đọc “một” thì lưu ở `raw/speaker_01/mot/001.wav`. Nam 2 đọc “mốt” thì lưu ở `raw/speaker_02/mot_sac/001.wav`. Tên thư mục từ được ưu tiên khi gán nhãn.
 
-- Định dạng `.wav` (khuyến nghị 16 kHz mono PCM16; pipeline tự resample nếu khác).
-- Thời lượng `>= 0.15s` (nên `0.5s–2.0s` cho 1 từ đơn, chừa ~0.1–0.2s im lặng nhẹ đầu/cuối).
-- Không im lặng gần như toàn bộ (`rms >= 1e-4`), không clipping (đừng nói sát mic quá to).
-- Tên file ASCII: `<slug>_01.wav`, `<slug>_02.wav`, ... đặt đúng thư mục `raw/<slug>/`.
-  Không dùng dấu tiếng Việt trong tên file/thư mục.
-- **Không copy nhân bản** 1 file thành nhiều file — `import_real_audio.py` tự dedup
-  bằng SHA-256 trên tín hiệu PCM16 16 kHz nên bản sao sẽ bị bỏ.
+Có thể chọn người thu rồi bấm **Nhập thư mục WAV** nếu nguồn chưa chia theo người. Giữ mỗi từ trong thư mục tương ứng. Nếu nguồn đã có thư mục `speaker_01` hoặc `speaker_02`, chương trình dùng nhãn đó.
 
-## 3. Số lượng mẫu nên thu
+- Nên dùng WAV mono 16 kHz, PCM 16 bit. Chương trình chuyển đổi về mono 16 kHz khi nhập.
+- Mỗi bản ghi nên dài 0,5–2 giây, chừa một khoảng lặng ngắn ở hai đầu. File ngắn hơn 0,15 giây hoặc gần như im lặng sẽ bị loại.
+- Đọc tự nhiên, thay đổi nhẹ tốc độ giữa các lần thu. Nếu âm thanh bị rè, lùi xa micro một chút rồi thu lại.
 
-| Mức | Số file/từ |
-|---|---|
-| Tối thiểu (code yêu cầu — đủ chia 1 train / 1 val / 1 test không rò rỉ) | `3` |
-| Khuyến nghị (~7 train / 2 val / 1 test, ổn định hơn cho HMM-MAP và MLP) | `10–15` |
-| Tốt nhất (hoặc nhiều người nói) | `15–20` |
+## Danh sách từ
 
-## 4. Cặp từ dễ nhầm & thanh điệu hay đọc sai (kiểm kỹ trước khi lưu)
+Nhấn vào tên thư mục để xem hướng dẫn của từng người.
 
-- `muoi_10` (**mười** — số 10, thanh huyền) vs `muoi` (**mươi** — *hai mươi*, thanh ngang)
-- `mot` (**một** — số 1, thanh nặng) vs `mot_sac` (**mốt** — *hai mươi mốt*, thanh sắc)
-- `nam` (**năm** — số 5, thanh ngang, đầu `n-`) vs `lam` (**lăm** — *mười lăm*, thanh ngang, đầu `l-`)
-- `tu` (**tư** — *hai mươi tư*, thanh ngang KHÔNG dấu) — đừng đọc thành "từ" (thanh huyền)
-- Thanh điệu dễ sai: `bon` (bốn), `sau` (sáu), `tam` (tám), `chin` (chín), `trieu` (triệu),
-  `nhan` (nhận) = **thanh sắc/nặng** (không phải ngang/huyền); `bay` (bảy), `le` (lẻ) =
-  **thanh hỏi**; `da` (đã) = **thanh ngã**.
-- Khi import, **thư mục cha luôn thắng** khi gán nhãn: đặt nhầm file (ví dụ ghi 'mười'
-  vào `muoi/`) là gán sai nhãn hoàn toàn — kiểm tra lại folder trước khi chạy import.
+| Từ cần đọc | Thanh | Nam 1 | Nam 2 |
+|---|---|---|---|
+| **không** | ngang | [`khong`](raw/speaker_01/khong/README.md) | [`khong`](raw/speaker_02/khong/README.md) |
+| **một** | nặng | [`mot`](raw/speaker_01/mot/README.md) | [`mot`](raw/speaker_02/mot/README.md) |
+| **hai** | ngang | [`hai`](raw/speaker_01/hai/README.md) | [`hai`](raw/speaker_02/hai/README.md) |
+| **ba** | ngang | [`ba`](raw/speaker_01/ba/README.md) | [`ba`](raw/speaker_02/ba/README.md) |
+| **bốn** | sắc | [`bon`](raw/speaker_01/bon/README.md) | [`bon`](raw/speaker_02/bon/README.md) |
+| **năm** | ngang | [`nam`](raw/speaker_01/nam/README.md) | [`nam`](raw/speaker_02/nam/README.md) |
+| **sáu** | sắc | [`sau`](raw/speaker_01/sau/README.md) | [`sau`](raw/speaker_02/sau/README.md) |
+| **bảy** | hỏi | [`bay`](raw/speaker_01/bay/README.md) | [`bay`](raw/speaker_02/bay/README.md) |
+| **tám** | sắc | [`tam`](raw/speaker_01/tam/README.md) | [`tam`](raw/speaker_02/tam/README.md) |
+| **chín** | sắc | [`chin`](raw/speaker_01/chin/README.md) | [`chin`](raw/speaker_02/chin/README.md) |
+| **mười** | huyền | [`muoi_10`](raw/speaker_01/muoi_10/README.md) | [`muoi_10`](raw/speaker_02/muoi_10/README.md) |
+| **mươi** | ngang | [`muoi`](raw/speaker_01/muoi/README.md) | [`muoi`](raw/speaker_02/muoi/README.md) |
+| **trăm** | ngang | [`tram`](raw/speaker_01/tram/README.md) | [`tram`](raw/speaker_02/tram/README.md) |
+| **nghìn** | huyền | [`nghin`](raw/speaker_01/nghin/README.md) | [`nghin`](raw/speaker_02/nghin/README.md) |
+| **triệu** | nặng | [`trieu`](raw/speaker_01/trieu/README.md) | [`trieu`](raw/speaker_02/trieu/README.md) |
+| **lẻ** | hỏi | [`le`](raw/speaker_01/le/README.md) | [`le`](raw/speaker_02/le/README.md) |
+| **lăm** | ngang | [`lam`](raw/speaker_01/lam/README.md) | [`lam`](raw/speaker_02/lam/README.md) |
+| **mốt** | sắc | [`mot_sac`](raw/speaker_01/mot_sac/README.md) | [`mot_sac`](raw/speaker_02/mot_sac/README.md) |
+| **tư** | ngang | [`tu`](raw/speaker_01/tu/README.md) | [`tu`](raw/speaker_02/tu/README.md) |
+| **đồng** | huyền | [`dong`](raw/speaker_01/dong/README.md) | [`dong`](raw/speaker_02/dong/README.md) |
+| **đã** | ngã | [`da`](raw/speaker_01/da/README.md) | [`da`](raw/speaker_02/da/README.md) |
+| **nhận** | nặng | [`nhan`](raw/speaker_01/nhan/README.md) | [`nhan`](raw/speaker_02/nhan/README.md) |
 
-## 5. Bảng 22 từ tối giản (`MINIMAL_VOICE_VOCAB`)
+## Huấn luyện
 
-| Slug (tên folder) | Từ tiếng Việt | Thanh điệu | Số file tối thiểu | Số file khuyến nghị | Lưu ý phân biệt/phát âm |
-|---|---|---|---|---|---|
-| `khong` | không | thanh ngang | 3 | 10–15 (tốt nhất 15–20) | — |
-| `mot` | một | thanh nặng | 3 | 10–15 (tốt nhất 15–20) | Đây là số **1 ('một', thanh nặng)** — KHÔNG phải 'mốt' (`mot_sac`, thanh sắc). |
-| `hai` | hai | thanh ngang | 3 | 10–15 (tốt nhất 15–20) | — |
-| `ba` | ba | thanh ngang | 3 | 10–15 (tốt nhất 15–20) | — |
-| `bon` | bốn | thanh sắc | 3 | 10–15 (tốt nhất 15–20) | — |
-| `nam` | năm | thanh ngang | 3 | 10–15 (tốt nhất 15–20) | Đây là số **5 ('năm', thanh ngang)**, phụ âm đầu **n-** — KHÔNG phải 'lăm' (`lam`, thanh ngang, đầu l-). |
-| `sau` | sáu | thanh sắc | 3 | 10–15 (tốt nhất 15–20) | — |
-| `bay` | bảy | thanh hỏi | 3 | 10–15 (tốt nhất 15–20) | Đây là số **7 ('bảy', thanh hỏi)** — dấu hỏi ( ̉ ), KHÔNG phải thanh ngang hay sắc. |
-| `tam` | tám | thanh sắc | 3 | 10–15 (tốt nhất 15–20) | — |
-| `chin` | chín | thanh sắc | 3 | 10–15 (tốt nhất 15–20) | — |
-| `muoi_10` | mười | thanh huyền | 3 | 10–15 (tốt nhất 15–20) | Đây là số **10 ('mười', thanh huyền)** — KHÔNG phải 'mươi' (`muoi`, thanh ngang). Khi import, thư mục cha luôn thắng nên đặt nhầm folder là gán sai nhãn hoàn toàn. |
-| `muoi` | mươi | thanh ngang | 3 | 10–15 (tốt nhất 15–20) | Đây là **'mươi' (thanh ngang)** trong *hai mươi, ba mươi* — KHÔNG phải số 10 ('mười', `muoi_10`, thanh huyền). |
-| `tram` | trăm | thanh ngang | 3 | 10–15 (tốt nhất 15–20) | — |
-| `nghin` | nghìn | thanh huyền | 3 | 10–15 (tốt nhất 15–20) | — |
-| `trieu` | triệu | thanh nặng, vần `-iêu` | 3 | 10–15 (tốt nhất 15–20) | Đây là **'triệu' (thanh nặng)**, vần **-iêu** — kết thúc giọng dứt xuống. |
-| `le` | lẻ | thanh hỏi | 3 | 10–15 (tốt nhất 15–20) | Đây là **'lẻ' (thanh hỏi)** trong *trăm lẻ* — KHÔNG phải 'lê' (thanh ngang). |
-| `lam` | lăm | thanh ngang | 3 | 10–15 (tốt nhất 15–20) | Đây là **'lăm' (thanh ngang)**, phụ âm đầu **l-**, trong *mười lăm / hai mươi lăm* — KHÔNG phải 'năm' (`nam`). |
-| `mot_sac` | mốt | thanh sắc | 3 | 10–15 (tốt nhất 15–20) | Đây là **'mốt' (thanh sắc)** trong *hai mươi mốt* — KHÔNG phải số 1 ('một', `mot`, thanh nặng). |
-| `tu` | tư | thanh ngang | 3 | 10–15 (tốt nhất 15–20) | Đây là **'tư' (thanh ngang, KHÔNG dấu)** trong *hai mươi tư* — khác 'từ' (thanh huyền, có dấu huyền, KHÔNG thuộc bộ 22 từ này). |
-| `dong` | đồng | thanh huyền | 3 | 10–15 (tốt nhất 15–20) | — |
-| `da` | đã | thanh ngã | 3 | 10–15 (tốt nhất 15–20) | Đây là **'đã' (thanh ngã)** — đọc với dấu ngã (~), KHÔNG phải thanh sắc. |
-| `nhan` | nhận | thanh nặng, phụ âm đầu `nh-` | 3 | 10–15 (tốt nhất 15–20) | Đây là **'nhận' (thanh nặng)**, phụ âm đầu **nh-** — đừng đọc nhạt thành thanh ngang. |
+Mở **Huấn luyện**, chọn **22 từ thông báo**, bật **Tạo hai giọng LPC riêng để đọc thông báo** và bấm **Bắt đầu huấn luyện** một lần cho cả hai người. Giữ tùy chọn sao lưu nếu muốn lưu bộ giọng cũ dưới dạng `.bak`.
 
-## 6. Cách thu âm
+Ngưỡng mặc định là **3 mẫu hợp lệ mỗi từ mỗi người**. Đặt ngưỡng thành 20 nếu muốn chương trình chỉ chạy khi đủ mục tiêu. Bộ đếm trên giao diện tính số file. Bước nhập còn lọc file lỗi và loại bản sao, nên số mẫu hợp lệ có thể thấp hơn.
 
-- **Qua GUI:** `python gui.py` → tab **"Thu âm giọng thật & Train"** → chọn đúng thiết bị
-  mic (đã tự lọc loopback/mapper), chọn từ trong bảng (mặc định **22 từ tối giản**),
-  bấm **Thu mẫu / Dừng**. File tự lưu vào `data/real_voice/raw/<slug>/<slug>_<timestamp>.wav`.
-  Phạm vi train (radio): `10 chữ số` / **`22 từ tối giản (khuyến nghị)` — mặc định** /
-  `Đủ 25 từ`.
-- **Từ file có sẵn:** chép WAV vào đúng `data/real_voice/raw/<slug>/` rồi chạy lệnh
-  import/train bên dưới. Bộ đếm trên GUI (`count_raw_samples()`) chỉ đếm `*.wav`,
-  tự bỏ qua các file `README.md`.
+Chương trình chia dữ liệu riêng cho từng cặp người và từ trước khi gộp để huấn luyện ASR. Với 20 bản hợp lệ mỗi cặp, 13 bản dùng để học, 3 bản để tinh chỉnh và 4 bản để kiểm tra. Kết quả đo khả năng nhận dạng bản ghi mới của hai người đã tham gia huấn luyện.
 
-## 7. Lệnh train no-AI (chạy tại thư mục gốc dự án)
+Để tổng hợp tiếng nói, chương trình chọn một bản đại diện cho mỗi từ của từng người. Mở **Đọc thông báo** và thử cùng một số tiền với **Nam 1** và **Nam 2**.
+
+## Chạy bằng dòng lệnh
+
+Nếu dùng PowerShell thay GUI, chạy lần lượt từ `Final`. Dừng khi một bước báo lỗi. Thêm `--minimum 20` vào lệnh đầu để yêu cầu đủ 20 mẫu hợp lệ mỗi từ mỗi người.
 
 ```powershell
-python -m data.import_real_audio --src data/real_voice/raw --out data/real_voice
+python -m data.import_real_audio --src data/real_voice/raw --out data/real_voice --require-scope minimal
 python -m asr.build_lexicon_lm --data-dir data/real_voice --models-dir asr/models_real
 python -m asr.train_eval --data-dir data/real_voice --models-dir asr/models_real --reports-dir asr/reports_real --skip-trial
-python -m tts.build_unit_bank --from-dir data/real_voice/raw --out data/tts_bank/vi_lpc_bank_real.npz
+python -m tts.build_unit_bank --from-dir data/real_voice/raw/speaker_01 --out data/tts_bank/speaker_01/vi_lpc_bank.npz
+python -m tts.build_unit_bank --from-dir data/real_voice/raw/speaker_02 --out data/tts_bank/speaker_02/vi_lpc_bank.npz
 ```
 
-- Train đủ 22 từ vẫn chạy bình thường qua cả 4 bước trên (`import_real_audio` →
-  `build_lexicon_lm` → `train_eval` → `build_unit_bank`); radio `22 từ tối giản` chỉ
-  siết điều kiện **đủ mẫu trước khi train**.
-- Sau bước build bank: nếu muốn Soundbox dùng ngay bank giọng thật, xuất thẳng
-  `--out data/tts_bank/vi_lpc_bank.npz` hoặc chọn "Ghi đè data/tts_bank/vi_lpc_bank.npz"
-  trên GUI.
-- Lưu ý: dropdown model/bank trên GUI mặc định trỏ `asr/models` và `vi_lpc_bank.npz`
-  — chưa tồn tại cho tới khi train xong lần đầu bằng giọng thật, nên trước đó bấm
-  *Nhận dạng* / *Đọc TTS* sẽ báo thiếu file/bank (không crash).
-
-## 8. Mở rộng (tùy chọn, khi cần câu dài hơn)
-
-Muốn đọc thêm tên ngân hàng (`viet`, `com`, `bank`, `mb`, ...), từ `duoc`, `chuyen`,
-`khoan` và 36 từ phụ `TTS_EXTRA_WORDS`: tạo lại thư mục `data/real_voice/raw/<slug>/`
-theo `common/vi_text.py:ALL_WORDS` (61 từ), thu như mục 6, rồi train lại. Code
-(`ASR_VOCAB`, `ALL_WORDS`) đã hỗ trợ sẵn, không cần sửa gì thêm.
+[Quay lại hướng dẫn Speech Lab](../../README.md)

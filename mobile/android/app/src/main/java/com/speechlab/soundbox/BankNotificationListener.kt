@@ -77,16 +77,20 @@ class BankNotificationListener : NotificationListenerService() {
             return
         }
 
+        val settings = VoiceSettings.load(this)
         val body = JSONObject().apply {
+            put("voice", settings.voice)
+            put("rate", settings.rate.toDouble())
+            put("pitch_scale", settings.pitch.toDouble())
             put("text", full)
-            put("source", "android-$pkg")
+            put("source", "android-$pkg".take(40))
             put("force", false)
             put("announce_outgoing", false)
         }
         executor.execute {
             postNotify(body)
             if (speakLocallyEnabled() && parsed.speechText.isNotEmpty()) {
-                getSpeaker().speakTransfer(serverUrl(), parsed.speechText)
+                getSpeaker().speakTransfer(serverUrl(), parsed.speechText, settings)
             }
         }
     }

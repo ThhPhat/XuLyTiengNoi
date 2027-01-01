@@ -1,6 +1,7 @@
 package com.speechlab.soundbox
 
 import android.content.Context
+import android.os.Build
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -12,6 +13,16 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+
+data class VoiceSettings(val voice: String, val rate: Float, val pitch: Float) {
+    companion object {
+        fun load(context: Context): VoiceSettings {
+            val prefs = context.getSharedPreferences("soundbox", Context.MODE_PRIVATE)
+            return VoiceSettings(prefs.getString("voice", null) ?: "speaker_01",
+                prefs.getFloat("rate", 1f), prefs.getFloat("pitch_scale", 1f))
+        }
+    }
+}
 
 /**
  * Fetches GET {server}/api/tts?text=... to a cache file and plays it via
@@ -25,7 +36,15 @@ class SoundboxSpeaker(private val context: Context) {
     private var player: MediaPlayer? = null
     private var fallbackTts: TextToSpeech? = null
 
+    @Volatile private var closed = false
+    private val legacyListener = AudioManager.OnAudioFocusChangeListener { }
+
+    @Suppress("DEPRECATION")
     private fun requestFocus(): Boolean {
+        if (Build.VERSION.SDK_INT < 26) {
+            return audioManager.requestAudioFocus(legacyListener, AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -45,14 +64,19 @@ class SoundboxSpeaker(private val context: Context) {
             p.release()
         }
         player = null
-        focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        if (Build.VERSION.SDK_INT >= 26) {
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(legacyListener)
+        }
         focusRequest = null
     }
 
-    fun fetchTtsWav(serverUrl: String, text: String): File? {
+    fun fetchTtsWav(serverUrl: String, text: String, settings: VoiceSettings): File? {
         return try {
             val enc = URLEncoder.encode(text, "UTF-8")
-            val conn = URL("$serverUrl/api/tts?text=$enc&rate=1.0&pitch_scale=1.0")
+            val conn = URL("$serverUrl/api/tts?text=$enc&voice=${settings.voice}&rate=${settings.rate}&pitch_scale=${settings.pitch}")
                 .openConnection() as HttpURLConnection
             conn.connectTimeout = 4000
             conn.readTimeout = 8000
@@ -69,19 +93,22 @@ class SoundboxSpeaker(private val context: Context) {
         }
     }
 
-    fun speakTransfer(serverUrl: String, text: String, onDone: (() -> Unit)? = null) {
-        if (!requestFocus()) { onDone?.invoke(); return }
-        val wav = fetchTtsWav(serverUrl, text)
+    fun speakTransfer(serverUrl: String, text: String,
+                      settings: VoiceSettings = VoiceSettings.load(context),
+                      preview: ((Boolean) -> Unit)? = null) {
+        if (closed) return
+        val wav = fetchTtsWav(serverUrl, text, settings)
+        if (closed || !requestFocus()) { wav?.delete(); preview?.invoke(false); return }
         if (wav != null) {
             try {
                 val p = MediaPlayer()
                 player = p
                 p.setDataSource(wav.absolutePath)
                 p.setOnCompletionListener {
-                    releaseAll(); wav.delete(); onDone?.invoke()
+                    releaseAll(); wav.delete(); preview?.invoke(true)
                 }
                 p.setOnErrorListener { _, _, _ ->
-                    releaseAll(); onDone?.invoke(); true
+                    releaseAll(); wav.delete(); preview?.invoke(false); true
                 }
                 p.prepare()
                 p.start()
@@ -91,7 +118,13 @@ class SoundboxSpeaker(private val context: Context) {
                 releaseAll()
             }
         }
-        speakFallback(text, onDone)
+        wav?.delete()
+        if (preview != null) {
+            releaseAll()
+            preview(false)
+        } else {
+            speakFallback(text) { releaseAll() }
+        }
     }
 
     private fun speakFallback(text: String, onDone: (() -> Unit)?) {
@@ -116,6 +149,7 @@ class SoundboxSpeaker(private val context: Context) {
     }
 
     fun shutdown() {
+        closed = true
         releaseAll()
         fallbackTts?.stop()
         fallbackTts?.shutdown()

@@ -101,8 +101,8 @@ object TransferParser {
         // Minimal spoken sentence, mirror of soundbox/parser.py:format_speech_text
         // (no "được"/bank names: the real-voice TTS bank trains on 22 minimal words).
         val speech = when (direction) {
-            "out" -> "Đã chuyển " + String.format("%,d", amount).replace(",", ".") + " đồng"
-            else -> "Đã nhận " + String.format("%,d", amount).replace(",", ".") + " đồng"
+            "out" -> "Đã chuyển " + String.format(java.util.Locale.US, "%,d", amount).replace(",", ".") + " đồng"
+            else -> "Đã nhận " + String.format(java.util.Locale.US, "%,d", amount).replace(",", ".") + " đồng"
         }
         if (direction == "out" && !announceOutgoing) {
             // matches the backend contract: outgoing is NOT announced by default

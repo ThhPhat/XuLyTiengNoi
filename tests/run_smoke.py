@@ -32,6 +32,8 @@ def run_unittest_suites() -> None:
     results["unittest_errors"] = len(result.errors)
     results["unittest_skipped"] = len(result.skipped)
     results["unittest_tests"] = result.testsRun
+    if not result.wasSuccessful():
+        raise AssertionError("Unit tests failed or raised errors")
 
 
 def check_fastapi_routes() -> None:
@@ -122,16 +124,12 @@ def check_real_voice_layout() -> None:
     if not readme.exists():
         raise AssertionError("missing data/real_voice/README.md (recording guide)")
     raw = ROOT / "data" / "real_voice" / "raw"
-    dirs = {p.name for p in raw.iterdir() if p.is_dir()} if raw.exists() else set()
-    if dirs != set(MINIMAL_VOICE_VOCAB):
-        raise AssertionError(
-            f"data/real_voice/raw folders != MINIMAL_VOICE_VOCAB: "
-            f"extra={sorted(dirs - set(MINIMAL_VOICE_VOCAB))} "
-            f"missing={sorted(set(MINIMAL_VOICE_VOCAB) - dirs)}")
-    missing = [s for s in sorted(MINIMAL_VOICE_VOCAB) if not (raw / s / "README.md").exists()]
-    if missing:
-        raise AssertionError(f"missing per-slug README.md for: {missing}")
-    print(f"real-voice layout OK: {len(dirs)} folders, {len(MINIMAL_VOICE_VOCAB) + 1} README.md")
+    from data.import_real_audio import SPEAKERS
+    for voice in SPEAKERS:
+        missing = [w for w in MINIMAL_VOICE_VOCAB if not (raw / voice / w / "README.md").is_file()]
+        if missing:
+            raise AssertionError(f"{voice}: missing recording folders {missing}")
+    print(f"real-voice layout OK: 2 speakers x 22 words")
 
 
 def main() -> None:

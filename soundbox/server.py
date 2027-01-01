@@ -40,6 +40,11 @@ from common.audio_io import load_audio, to_wav_bytes, TARGET_SR  # noqa: E402
 from soundbox.parser import Deduplicator, ParsedTransfer, SUPPORTED_BANKS, parse_transfer  # noqa: E402
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+from typing import Literal
+from urllib.parse import quote
+from data.import_real_audio import SPEAKERS
+
+Voice = Literal["speaker_01", "speaker_02"]
 TTS_BANK = ROOT / "data" / "tts_bank" / "vi_lpc_bank.npz"
 
 HISTORY_MAX = 100
@@ -67,32 +72,35 @@ _TTS_STATE: dict = {"ready": False, "source": None}
 _ASR_STATE: dict = {"ready": False, "mode": "unavailable"}
 
 
-def _tts_ready() -> bool:
-    # The bank file itself must exist — checked on EVERY call (before the cached
-    # ready flag) so a bank deleted while running immediately reports 503 again.
-    if not TTS_BANK.exists():
-        _TTS_STATE["ready"] = False
-        _TTS_STATE["source"] = None
-        return False
-    if not _TTS_STATE["ready"]:
-        try:
-            from tts.synthesize import synthesize_vietnamese_text  # noqa: F401
+def _bank(voice: Voice | None = None) -> Path:
+    if voice is not None:
+        return TTS_BANK.parent / voice / TTS_BANK.name
+    for person in SPEAKERS:
+        candidate = _bank(person)
+        if candidate.is_file() and candidate.with_suffix(".json").is_file():
+            return candidate
+    return TTS_BANK
 
-            _TTS_STATE["source"] = json.loads(
-                TTS_BANK.with_name("vi_lpc_bank.json").read_text(encoding="utf-8")
-            ).get("source")
-            _TTS_STATE["ready"] = True
-        except Exception:
-            _TTS_STATE["ready"] = False
-    return _TTS_STATE["ready"]
+
+def _tts_ready(voice: Voice | None = None) -> bool:
+    bank = _bank(voice)
+    try:
+        meta = json.loads(bank.with_suffix(".json").read_text(encoding="utf-8"))
+        return bank.is_file() and isinstance(meta, dict)
+    except (OSError, ValueError):
+        return False
+
+
+def _models():
+    real = ROOT / "asr" / "models_real"
+    return real if (real / "vi_bank_adapted.dict").exists() else ROOT / "asr" / "models"
 
 
 def _asr_ready() -> bool:
-    if not _ASR_STATE["ready"]:
-        adapted = (ROOT / "asr" / "models" / "vi_bank_adapted.dict").exists()
-        baseline = (ROOT / "asr" / "models" / "vi_bank_baseline.dict").exists()
-        _ASR_STATE["ready"] = adapted or baseline
-        _ASR_STATE["mode"] = "adapted" if adapted else ("baseline" if baseline else "unavailable")
+    adapted = (_models() / "vi_bank_adapted.dict").exists()
+    baseline = (_models() / "vi_bank_baseline.dict").exists()
+    _ASR_STATE["ready"] = adapted or baseline
+    _ASR_STATE["mode"] = "adapted" if adapted else ("baseline" if baseline else "unavailable")
     return _ASR_STATE["ready"]
 
 
@@ -127,7 +135,7 @@ def detect_lan_ip() -> str:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "tts_ready": _tts_ready(), "asr_ready": _asr_ready(), "clients": len(clients)}
+    return {"status": "ok", "tts_ready": _tts_ready(), "voices": [v for v in SPEAKERS if _tts_ready(v)], "asr_ready": _asr_ready(), "clients": len(clients)}
 
 
 @app.get("/api/info")
@@ -168,6 +176,9 @@ class NotifyBody(BaseModel):
     source: str = Field(default="manual", max_length=40)
     force: bool = False
     announce_outgoing: bool = False
+    voice: Voice | None = None
+    rate: float = Field(default=1.0, ge=0.6, le=1.6)
+    pitch_scale: float = Field(default=1.0, ge=0.7, le=1.4)
 
 
 @app.post("/api/notify")
@@ -193,7 +204,7 @@ async def notify(body: NotifyBody) -> JSONResponse:
     if body.force and parsed.amount_vnd is None:
         return JSONResponse({"accepted": False, "reason": parsed.reason or "unparseable"}, status_code=200)
 
-    if not _tts_ready():
+    if not _tts_ready(body.voice):
         return JSONResponse({"accepted": False, "reason": "tts_unavailable"}, status_code=200)
 
     speech = parsed.speech_text or f"{text[:200]}"
@@ -205,11 +216,16 @@ async def notify(body: NotifyBody) -> JSONResponse:
         "content": parsed.content,
         "speech_text": speech,
         "source": body.source,
+        "voice": body.voice, "rate": body.rate, "pitch_scale": body.pitch_scale,
     }
     try:
         from tts.synthesize import synthesize_vietnamese_text
 
-        sig, meta = await asyncio.to_thread(synthesize_vietnamese_text, speech)
+        sig, meta = await asyncio.to_thread(synthesize_vietnamese_text, speech, _bank(body.voice),
+                                            body.pitch_scale, body.rate)
+        if meta.get("error") or meta.get("oov_words"):
+            return JSONResponse({"accepted": False, "reason": "missing_units",
+                                 "words": meta.get("oov_words", [])})
         wav = to_wav_bytes(sig, TARGET_SR)
         audio_id = uuid.uuid4().hex[:16]
         audio_cache[audio_id] = wav
@@ -241,21 +257,23 @@ def audio(audio_id: str) -> Response:
 
 
 @app.get("/api/tts")
-def tts(text: str = Query(...), rate: float = 1.0, pitch_scale: float = 1.0) -> Response:
+def tts(voice: Voice | None = None, text: str = Query(...), rate: float = 1.0, pitch_scale: float = 1.0) -> Response:
     if not (1 <= len(text) <= 400):
         raise HTTPException(status_code=400, detail="text must be 1..400 chars")
     rate = min(max(rate, 0.6), 1.6)
     pitch_scale = min(max(pitch_scale, 0.7), 1.4)
-    if not _tts_ready():
+    if not _tts_ready(voice):
         raise HTTPException(status_code=503, detail="TTS bank missing")
     from tts.synthesize import synthesize_vietnamese_text
 
     # sync endpoint -> FastAPI runs it in a worker threadpool (event loop unblocked)
-    sig, meta = synthesize_vietnamese_text(text, TTS_BANK, pitch_scale, rate)
+    sig, meta = synthesize_vietnamese_text(text, _bank(voice), pitch_scale, rate)
+    if voice and (meta.get("error") or meta.get("oov_words")):
+        raise HTTPException(status_code=422, detail="Missing voice units")
     wav = to_wav_bytes(sig, TARGET_SR)
     headers = {
         "X-TTS-Engine": "lpc-pitch",
-        "X-OOV-Words": ",".join(meta.get("oov_words", [])) or "-",
+        "X-OOV-Words": quote(",".join(meta.get("oov_words", []))) or "-",
     }
     return Response(content=wav, media_type="audio/wav", headers=headers)
 
@@ -291,9 +309,9 @@ async def asr(file: UploadFile = File(...)) -> dict:
         pcm = to_pcm16_bytes(sig)
         mode = _ASR_STATE["mode"]
         try:
-            r = decode_pcm(pcm, mode=mode)
+            r = decode_pcm(pcm, models_dir=_models(), mode=mode)
         except Exception:
-            r = decode_pcm(pcm, mode="baseline")
+            r = decode_pcm(pcm, models_dir=_models(), mode="baseline")
         return {"text": r.text, "words": r.words, "score": r.score, "mode": r.mode,
                 "latency_ms": round(r.latency_ms, 1)}
 

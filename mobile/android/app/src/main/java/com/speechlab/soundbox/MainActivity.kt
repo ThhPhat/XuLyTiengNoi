@@ -7,6 +7,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -34,37 +38,76 @@ class MainActivity : Activity() {
         urlInput = EditText(this).apply {
             hint = "http://192.168.x.x:8000"
             setText(prefs.getString("server_url", ""))
-            singleLine = true
+            setSingleLine(true)
         }
-        status = TextView(this).apply { text = "Listener: chua biet trang thai" }
+        status = TextView(this).apply { text = "Chưa kiểm tra quyền thông báo" }
 
         root.addView(TextView(this).apply { text = "Server URL:" })
         root.addView(urlInput)
+        val initial = VoiceSettings.load(this)
+        val voices = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val first = RadioButton(this).apply { id = android.view.View.generateViewId(); text = "Nam 1" }
+        val second = RadioButton(this).apply { id = android.view.View.generateViewId(); text = "Nam 2" }
+        voices.addView(first)
+        voices.addView(second)
+        voices.check(if (initial.voice == "speaker_02") second.id else first.id)
+        root.addView(voices)
+
+        fun slider(title: String, minimum: Int, maximum: Int, value: Float): SeekBar {
+            val label = TextView(this)
+            val bar = SeekBar(this)
+            bar.max = maximum - minimum
+            bar.progress = Math.round(value * 10) - minimum
+            fun refresh() { label.text = "$title  ${(bar.progress + minimum) / 10f}×" }
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(view: SeekBar, pos: Int, user: Boolean) = refresh()
+                override fun onStartTrackingTouch(view: SeekBar) {}
+                override fun onStopTrackingTouch(view: SeekBar) {}
+            })
+            refresh()
+            root.addView(label)
+            root.addView(bar)
+            return bar
+        }
+        val rate = slider("Tốc độ", 6, 16, initial.rate)
+        val pitch = slider("Cao độ", 7, 14, initial.pitch)
+        fun settings() = VoiceSettings(
+            if (voices.checkedRadioButtonId == second.id) "speaker_02" else "speaker_01",
+            (rate.progress + 6) / 10f, (pitch.progress + 7) / 10f)
+        fun server() = urlInput.text.toString().trim().trimEnd('/')
         root.addView(Button(this).apply {
-            text = "Luu URL"
+            text = "Nghe thử LPC"
             setOnClickListener {
-                prefs.edit().putString("server_url", urlInput.text.toString().trim()).apply()
-                status.text = "Da luu URL"
+                val url = server()
+                val selected = settings()
+                val player = getSpeaker()
+                isEnabled = false
+                status.text = "Đang tải giọng đọc…"
+                Thread {
+                    player.speakTransfer(url, "Đã nhận 120.000 đồng", selected) { ok ->
+                        runOnUiThread {
+                            isEnabled = true
+                            status.text = if (ok) "Đã phát giọng LPC" else "Không phát được. Kiểm tra URL, bộ giọng và âm thanh."
+                        }
+                    }
+                }.start()
             }
         })
         root.addView(Button(this).apply {
-            text = "Mo cai dat quyen doc thong bao"
+            text = "Lưu cài đặt"
             setOnClickListener {
-                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                val selected = settings()
+                prefs.edit().putString("server_url", server()).putString("voice", selected.voice)
+                    .putFloat("rate", selected.rate).putFloat("pitch_scale", selected.pitch).apply()
+                status.text = "Đã lưu cài đặt"
             }
         })
         root.addView(Button(this).apply {
-            text = "Kiem tra loa (LPC+Pitch)"
-            setOnClickListener {
-                status.text = "Dang tai wav tu server..."
-                val url = prefs.getString("server_url", "") ?: ""
-                getSpeaker().speakTransfer(url, "Da nhan duoc mot tram hai muoi nghin dong") {
-                    runOnUiThread { status.text = "Phat xong (hoac fallback TTS)" }
-                }
-            }
+            text = "Mở quyền đọc thông báo"
+            setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         })
         root.addView(status)
-        setContentView(root)
+        setContentView(ScrollView(this).apply { addView(root) })
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -83,7 +126,7 @@ class MainActivity : Activity() {
         val enabled = Settings.Secure.getString(
             contentResolver, "enabled_notification_listeners"
         )?.contains(packageName) == true
-        status.text = if (enabled) "Listener: DANG BAT" else "Listener: CHUA BAT (mo cai dat)"
+        status.text = if (enabled) "Đã bật đọc thông báo" else "Chưa bật quyền đọc thông báo"
     }
 
     override fun onDestroy() {

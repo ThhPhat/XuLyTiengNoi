@@ -1,43 +1,25 @@
-# Soundbox trên iPhone / iOS — giới hạn thật của sandbox Apple
+# Soundbox trên iPhone
 
-## Nói thẳng: iOS KHÔNG cho phép app đọc SMS hoặc notification của app khác
+Chạy [máy chủ Speech Lab](../../README.md) và kết nối iPhone cùng mạng với máy tính. Chọn một trong hai cách phát dưới đây để tránh đọc lặp cùng giao dịch.
 
-Apple chặn hoàn toàn việc một app bên thứ ba (kể cả app Swift của chúng ta)
-đọc tin nhắn SMS hoặc notification của ứng dụng ngân hàng. **Không có API nào
-tương đương `NotificationListenerService` của Android.** Bất kỳ ai hứa hẹn
-"app iOS đọc SMS ngân hàng như Android" là **sai sự thật kỹ thuật**.
+## Tự động đọc khi nhận SMS
 
-## Hai luồng hoạt động THẬT trên iOS
+Dùng [hướng dẫn tạo tự động hóa trong Phím tắt](SHORTCUTS_SETUP.md). Chọn điều kiện tin nhắn đến từ ngân hàng và gửi nội dung đến `POST /api/notify`. Khi máy chủ chấp nhận giao dịch, Phím tắt tải WAV từ `event.audio_url` và phát trên iPhone.
 
-### 1. iOS Shortcuts Automation (khuyên dùng)
+Trong phần thân JSON, đặt `voice` thành `speaker_01` cho Nam 1 hoặc `speaker_02` cho Nam 2. Hai trường `rate` và `pitch_scale` điều chỉnh tốc độ và cao độ, mặc định đều bằng 1.
 
-Shortcuts có quyền đọc nội dung **SMS** khi người dùng tự tạo Automation
-(Message trigger). Xem hướng dẫn từng bước trong `SHORTCUTS_SETUP.md`:
+Tự động hóa này dùng tin nhắn đến trong ứng dụng Tin nhắn. Thông báo đẩy của ứng dụng ngân hàng không kích hoạt quy trình này.
 
-```
-Automation: Message — "Message Contains": VND / nhận / chuyển khoản
-  → Run Immediately (không hỏi xác nhận)
-  → Get Contents of URL: POST http://<LAN_IP>:8000/api/notify
-  → Play Sound
-```
+## Nghe giao dịch từ máy chủ trên Safari
 
-### 2. Web Soundbox PWA trên Safari
+1. Mở địa chỉ máy chủ, ví dụ `http://192.168.1.10:8000`.
+2. Bấm **Bật loa / Cho phép âm thanh** và chọn **TTS LPC+Pitch (server)**.
+3. Chọn giọng, điều chỉnh tốc độ và cao độ rồi bấm **Nghe thử LPC**.
+4. Giữ trang mở để nhận giao dịch qua `/api/events`. Dùng mục **Giả lập tin nhắn ngân hàng** để kiểm tra trước khi dùng với SMS.
 
-Mở `http://<LAN_IP>:8000` trong Safari → chạm nút **"Bật loa / Cho phép
-âm thanh"** (bắt buộc để unlock autoplay) → nhận SSE `/api/events` → hàng đợi
-FIFO phát lần lượt. File `SoundboxManager.swift` đi kèm là app Swift nguyên
-bản dùng `AVAudioSession(.playback)` + `AVAudioPlayer` + SSE listener +
-`AVSpeechSynthesizer` fallback cho trường hợp muốn build app riêng.
+Cài đặt giọng trên Safari chỉ áp dụng cho trang web. Nếu dùng Phím tắt, đổi giọng trong yêu cầu JSON của tự động hóa.
 
-## Giới hạn đã biết (trung thực)
+## Tệp đi kèm
 
-- **Không có macOS/Xcode trên máy build này (Windows)** → `SoundboxManager.swift`
-  **chưa từng được compile**; chỉ review mã thủ công.
-- **HTTPS:** Safari coi HTTP LAN là insecure context — PWA install & getUserMedia
-  bị chặn; SSE + phát audio + POST notify vẫn chạy. Cần ngrok/cloudflared/mkcert
-  nếu muốn cài Home Screen.
-- **Mute switch:** khi công tắc gạt im lặng, `Play Sound` trong Shortcuts và
-  `AVAudioPlayer` (category `.playback` với `.duckOthers`) vẫn phát qua loa —
-  nhưng hãy kiểm tra Focus Mode không chặn.
-- SMS của **email/SIM khác** (không phải iMessage/SMS mặc định) có thể không
-  trigger Automation Message; tin nhắn ngân hàng thường là SMS nên OK.
+- [Ví dụ tin nhắn](shortcut_payload_examples.json) cung cấp nội dung để thử bộ phân tích giao dịch.
+- [SoundboxManager.swift](SoundboxManager.swift) là mã nguồn quản lý âm thanh và nhận sự kiện để tích hợp vào một dự án iOS. Hai cách dùng ở trên không cần cài ứng dụng Swift.

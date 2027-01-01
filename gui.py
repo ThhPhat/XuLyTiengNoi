@@ -30,10 +30,13 @@ MODEL_CHOICES = {
     "Giọng thật (asr/models_real)": ROOT / "asr" / "models_real",
 }
 BANK_CHOICES = {
+    **{name: ROOT / "data" / "tts_bank" / name / "vi_lpc_bank.npz" for name in ("speaker_01", "speaker_02")},
     "Mặc định (vi_lpc_bank.npz)": ROOT / "data" / "tts_bank" / "vi_lpc_bank.npz",
     "Giọng thật (vi_lpc_bank_real.npz)": ROOT / "data" / "tts_bank" / "vi_lpc_bank_real.npz",
 }
 TMP_DIR = ROOT / "data" / "real_voice" / "tmp"
+from data.import_real_audio import SPEAKERS
+
 RAW_DIR = ROOT / "data" / "real_voice" / "raw"
 
 # --------------------------- pure helpers (no Tk needed) ---------------------------
@@ -183,8 +186,11 @@ def _open_input_stream(dev: dict, callback=None):
 class SpeechLabGUI:
     def __init__(self, root: tk.Tk, auto_start_poll: bool = True) -> None:
         self.root = root
-        root.title("Speech Lab — ASR & LPC+Pitch TTS (giọng thật, không AI)")
-        root.geometry("900x740")
+        root.title("Speech Lab  •  Tiếng nói tiếng Việt")
+        root.geometry(f"{min(1000, root.winfo_screenwidth()-40)}x{min(720, root.winfo_screenheight()-100)}")
+        root.minsize(850, 620)
+        self.counts = {}
+        self.minimum = 3
         self._closing = False
         self._ui_queue: queue.Queue = queue.Queue()
         self._proc: subprocess.Popen | None = None
@@ -204,7 +210,6 @@ class SpeechLabGUI:
         self._ax = None
         self._build_ui()
         self._refresh_devices()
-        self._refresh_counts()
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         if auto_start_poll:
             root.after(50, self._poll_queue)
@@ -217,145 +222,324 @@ class SpeechLabGUI:
         f.pack(fill="x", **pk)
         return f
 
-    def _build_ui(self) -> None:
-        top = self._row(self.root, padding=6)
-        ttk.Label(top, text="Micro:").pack(side="left")
+    def _build_ui(self):
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        ink, muted = "#242522", "#61635e"
+        style.configure(".", font=("Segoe UI", -14), background="white", foreground=ink)
+        style.configure("Title.TLabel", font=("Cambria", -27, "bold"))
+        style.configure("Sub.TLabel", font=("Segoe UI Semibold", -16))
+        style.configure("Hint.TLabel", foreground=muted)
+        style.configure("Word.TLabel", font=("Cambria", -61, "bold"), foreground=ink)
+        style.configure("TButton", padding=(12, 8), borderwidth=0, background="#f1f1ee",
+                        font=("Segoe UI Semibold", -14), anchor="center")
+        for name, bg, hover in (("Main", ink, "#41433e"), ("Stop", "#b13a38", "#922e30")):
+            style.configure(name+".TButton", background=bg, foreground="white", padding=(18, 10))
+            style.map(name+".TButton", background=[("disabled", "#e9eae5"), ("active", hover)],
+                      foreground=[("disabled", muted)])
+        style.configure("TCombobox", padding=5, arrowsize=14, arrowcolor=ink)
+        for widget in ("TCombobox", "TEntry", "TSpinbox", "Treeview", "Horizontal.TProgressbar"):
+            style.configure(widget, bordercolor="#dedfd9", lightcolor="white", darkcolor="white")
+        style.configure("Vertical.TScrollbar", background="#d9dad4", troughcolor="#f7f7f5",
+                        bordercolor="white", arrowsize=12, arrowcolor=muted)
+        style.configure("TSeparator", background="#e1e2dc")
+        style.configure("TCheckbutton", padding=4)
+        style.map("TButton", foreground=[("disabled", "#878983")],
+                  background=[("pressed", "#d9dad3"), ("active", "#e6e6e1")])
+        style.map("TCombobox", fieldbackground=[("readonly", "white")],
+                  selectbackground=[("readonly", "white")], selectforeground=[("readonly", ink)])
+        style.configure("Treeview", rowheight=31, borderwidth=0, background="white", fieldbackground="white")
+        style.configure("Treeview.Heading", background="#f4f4f1", padding=6, borderwidth=0,
+                        font=("Segoe UI Semibold", -13))
+        style.map("Treeview", background=[("selected", "#e6e7e1")], foreground=[("selected", "#191b17")])
+        style.configure("Horizontal.TProgressbar", background=ink, troughcolor="#ecece7",
+                        borderwidth=0, thickness=7)
+        self.root.configure(bg="#f3f3f0")
+        self.root.option_add("*TCombobox.font", ("Segoe UI", -14))
+        self.root.option_add("*TCombobox*Listbox.font", ("Segoe UI", -14))
+        nav = tk.Frame(self.root, bg="white")
+        nav.pack(fill="x")
+        mark = tk.Canvas(nav, width=34, height=36, bg="white", highlightthickness=0)
+        mark.pack(side="left", padx=(22, 5))
+        for i, h in enumerate((4, 10, 6, 14, 8, 4)):
+            mark.create_line(3+i*5, 18-h, 3+i*5, 18+h, fill=ink, width=3, capstyle="round")
+        tk.Label(nav, text="Speech Lab", font=("Cambria", -23, "bold"), bg="white",
+                 fg=ink).pack(side="left", padx=(0, 30))
+        self.pages, self.nav, self.lines = [], [], []
+        for i, name in enumerate(("Thu mẫu", "Huấn luyện", "Nhận dạng", "Đọc thông báo")):
+            item = tk.Frame(nav, bg="white")
+            item.pack(side="left")
+            b = tk.Button(item, text=name, font=("Segoe UI Semibold", -15), relief="flat",
+                          bd=0, padx=18, pady=15, cursor="hand2", bg="white", activebackground="#f4f4f1",
+                          activeforeground=ink, command=lambda idx=i: self._show_page(idx))
+            b.pack()
+            line = tk.Frame(item, height=3)
+            line.pack(fill="x", padx=15)
+            self.lines.append(line)
+            self.nav.append(b)
+            self.pages.append(ttk.Frame(self.root, padding=(23, 17)))
+        ttk.Separator(self.root).pack(fill="x")
+        self.mic = ttk.Frame(self.root, padding=(24, 7))
+        ttk.Label(self.mic, text="Micro", style="Sub.TLabel").pack(side="left")
         self.dev_var = tk.StringVar()
-        self.dev_combo = ttk.Combobox(top, textvariable=self.dev_var, state="readonly", width=52)
-        self.dev_combo.pack(side="left", padx=4)
-        ttk.Button(top, text="Làm mới", command=self._refresh_devices).pack(side="left")
-        ttk.Label(top, text="   Model ASR:").pack(side="left")
-        self.model_var = tk.StringVar(value="Mặc định (asr/models)")
-        self.model_combo = ttk.Combobox(top, textvariable=self.model_var, state="readonly",
-                                        values=list(MODEL_CHOICES), width=26)
-        self.model_combo.pack(side="left", padx=4)
-        self.status_var = tk.StringVar(value="")
-        ttk.Label(top, textvariable=self.status_var, foreground="#b00").pack(side="right")
-        nb = ttk.Notebook(self.root)
-        nb.pack(fill="both", expand=True)
-        tab1, tab2 = ttk.Frame(nb, padding=8), ttk.Frame(nb, padding=8)
-        nb.add(tab1, text="Kiểm tra WAV & Mic STT")
-        nb.add(tab2, text="Thu âm giọng thật & Train")
-        self._build_tab1(tab1)
-        self._build_tab2(tab2)
+        self.dev_combo = ttk.Combobox(self.mic, textvariable=self.dev_var, state="readonly", width=28)
+        self.dev_combo.pack(side="left", padx=12, fill="x", expand=True)
+        ttk.Button(self.mic, text="Làm mới", command=self._refresh_devices).pack(side="left")
+        self.status_var = tk.StringVar()
+        ttk.Label(self.mic, textvariable=self.status_var, foreground="#a53b30",
+                  wraplength=185).pack(side="left")
+        self._build_capture(self.pages[0])
+        self._build_training(self.pages[1])
+        self._build_check(self.pages[2])
+        self._build_voice(self.pages[3])
+        self._select_word(0)
+        self._show_page(0)
+        self.root.bind("<F8>", self._record_shortcut)
+        self.root.bind("<F9>", self._next_shortcut)
 
-    def _build_tab1(self, f: ttk.Frame) -> None:
-        row = self._row(f)
-        for text, cmd in (("Mở WAV", self._on_open_wav), ("Nghe lại", self._on_play_wav),
-                          ("Dừng phát", self._on_stop_play)):
-            ttk.Button(row, text=text, command=cmd).pack(side="left")
-        self.rec_btn = ttk.Button(row, text="Thu / Dừng", command=self._on_record_toggle)
-        self.rec_btn.pack(side="left", padx=10)
-        self.dur_var = tk.StringVar(value="2.0s")
-        ttk.Combobox(row, textvariable=self.dur_var, state="readonly",
-                     values=["1.5s", "2.0s", "3.0s", "4.0s"], width=6).pack(side="left")
-        ttk.Button(row, text="Thu theo thời lượng",
-                   command=self._on_record_timed).pack(side="left", padx=4)
-        self._plot_frame = ttk.Frame(f, height=160)
-        self._plot_frame.pack(fill="both", pady=4)
-        stf = ttk.LabelFrame(f, text="Nhận dạng (PocketSphinx + HMM/MLP)", padding=6)
-        stf.pack(fill="x")
-        row2 = self._row(stf)
-        ttk.Label(row2, text="Mode:").pack(side="left")
-        self.mode_var = tk.StringVar(value="hmm")
-        self.mode_combo = ttk.Combobox(row2, textvariable=self.mode_var, state="readonly",
-                                       values=["hmm", "hybrid", "adapted", "baseline"], width=10)
-        self.mode_combo.pack(side="left", padx=4)
-        self.btn_recognize = ttk.Button(row2, text="Nhận dạng", command=self._on_recognize)
-        self.btn_recognize.pack(side="left", padx=6)
-        self.result_var = tk.StringVar(value="—")
-        ttk.Label(stf, textvariable=self.result_var, font=("Segoe UI", 14, "bold"),
-                  foreground="#036").pack(anchor="w", pady=2)
-        self.top3 = ttk.Treeview(stf, columns=("word", "prob", "score"), show="headings", height=3)
-        for col, txt, w in (("word", "Từ", 150), ("prob", "Xác suất (%)", 120),
-                            ("score", "Score gốc", 120)):
-            self.top3.heading(col, text=txt)
-            self.top3.column(col, width=w, anchor="center")
-        self.top3.pack(fill="x")
-        ttk.Label(stf, text="Xác suất tương đối (softmax, chưa hiệu chuẩn).",
-                  foreground="#666").pack(anchor="w")
-        lp = ttk.LabelFrame(f, text="LPC+Pitch", padding=6)
-        lp.pack(fill="x", pady=4)
-        row3 = self._row(lp)
-        ttk.Button(row3, text="Tái tổng hợp LPC+Pitch", command=self._on_resynth).pack(side="left")
-        ttk.Button(row3, text="Nghe bản tái tổng hợp",
-                   command=self._on_play_resynth).pack(side="left", padx=4)
-        self.metric_var = tk.StringVar(value="")
-        ttk.Label(row3, textvariable=self.metric_var).pack(side="left", padx=8)
-        row4 = self._row(lp, pady=2)
-        self.tts_text = tk.StringVar(value="Đã nhận được 120.000đ")
-        ttk.Entry(row4, textvariable=self.tts_text, width=32).pack(side="left")
-        self.bank_var = tk.StringVar(value="Mặc định (vi_lpc_bank.npz)")
-        ttk.Combobox(row4, textvariable=self.bank_var, state="readonly",
-                     values=list(BANK_CHOICES), width=30).pack(side="left", padx=4)
-        ttk.Button(row4, text="Đọc TTS LPC+Pitch", command=self._on_tts).pack(side="left")
-        self.oov_var = tk.StringVar(value="")
-        ttk.Label(row4, textvariable=self.oov_var, foreground="#b60").pack(side="left", padx=6)
+    def _record_shortcut(self, event):
+        if self.pages[0].winfo_ismapped():
+            self._on_record_sample()
+            return "break"
 
-    def _build_tab2(self, f: ttk.Frame) -> None:
-        ttk.Label(f, foreground="#a00", wraplength=840, justify="left", text=(
-            "Lưu ý: PocketSphinx trên Windows KHÔNG có SphinxTrain (bw/map_adapt) nên acoustic "
-            "model en-us không train lại được; chỉ lexicon/LM, HMM-MAP, MLP rescorer và tùy chọn "
-            "LPC unit bank được train từ giọng thật (100% không AI).")).pack(fill="x")
-        row0 = self._row(f, pady=2)
-        ttk.Button(row0, text="< Từ trước", command=lambda: self._step_word(-1)).pack(side="left")
-        ttk.Button(row0, text="Từ sau >", command=lambda: self._step_word(1)).pack(side="left", padx=4)
-        self.word_var = tk.StringVar(value="")
-        ttk.Label(row0, textvariable=self.word_var,
-                  font=("Segoe UI", 15, "bold")).pack(side="left", padx=12)
+    def _next_shortcut(self, event):
+        if self.pages[0].winfo_ismapped():
+            self._step_word(1)
+            return "break"
+
+    def _show_page(self, index):
+        self.mic.pack_forget()
+        for i, page in enumerate(self.pages):
+            page.pack_forget()
+            self.nav[i].config(fg="#1c1d1a" if i == index else "#70716b")
+            self.lines[i].config(bg="#20211d" if i == index else "white")
+        if index in (0, 2):
+            self.mic.pack(fill="x")
+        self.pages[index].pack(fill="both", expand=True, padx=16, pady=14)
+        if index in (0, 1):
+            self._refresh_counts()
+
+    def _build_capture(self, f):
+        head = self._row(f, pady=(0, 14))
+        ttk.Label(head, text="Phòng thu", style="Title.TLabel").pack(side="left")
+        ttk.Button(head, text="Nhập thư mục WAV", command=self._on_import_dir).pack(side="right")
+        ttk.Label(head, text="Người thu", style="Hint.TLabel").pack(side="left", padx=(30, 8))
+        self.speaker_var = tk.StringVar(value=SPEAKERS[0])
+        self.speaker_buttons = []
+        for i, person in enumerate(SPEAKERS, 1):
+            btn = ttk.Button(head, text=f"Nam {i}", width=8, command=lambda v=person: self._choose_voice(v))
+            btn.pack(side="left", padx=1)
+            self.speaker_buttons.append(btn)
+        self.speaker_buttons[0].configure(style="Main.TButton")
+        ttk.Button(head, text="Từ chưa đạt →", command=self._next_missing).pack(side="right", padx=6)
+        bottom = self._row(f, pady=(14, 0))
+        self.summary = tk.StringVar()
+        ttk.Label(bottom, textvariable=self.summary, style="Hint.TLabel").pack(side="left")
+        ttk.Button(bottom, text="Sang huấn luyện  →", command=lambda: self._show_page(1)).pack(side="right")
+        bottom.pack_configure(side="bottom")
         mid = ttk.Frame(f)
         mid.pack(fill="both", expand=True)
-        cols = ("slug", "word", "n", "state")
-        self.word_tree = ttk.Treeview(mid, columns=cols, show="headings", height=10)
-        for col, txt, w, a in (("slug", "Slug", 110, "w"), ("word", "Từ", 110, "w"),
-                               ("n", "Số mẫu", 70, "center"), ("state", "Trạng thái", 90, "center")):
+        listing = ttk.Frame(mid)
+        mid.columnconfigure(0, weight=1, uniform="capture")
+        mid.columnconfigure(2, weight=1, uniform="capture")
+        mid.rowconfigure(0, weight=1)
+        listing.grid(row=0, column=0, sticky="nsew")
+        self.word_tree = ttk.Treeview(listing, columns=("slug", "word", "n", "state"),
+                                      displaycolumns=("word", "n", "state"), selectmode="browse",
+                                      show="headings", height=7)
+        for col, txt, width in (("word", "Từ cần đọc", 120), ("n", "Đã thu", 75), ("state", "Tiến độ", 105)):
             self.word_tree.heading(col, text=txt)
-            self.word_tree.column(col, width=w, anchor=a)
+            self.word_tree.column(col, width=width, anchor="center")
         self.word_tree.pack(side="left", fill="both", expand=True)
-        sb = ttk.Scrollbar(mid, command=self.word_tree.yview)
+        sb = ttk.Scrollbar(listing, command=self.word_tree.yview)
         sb.pack(side="left", fill="y")
         self.word_tree.configure(yscrollcommand=sb.set)
         self.word_tree.bind("<<TreeviewSelect>>", self._on_word_select)
-        for i, (slug, word) in enumerate(MINIMAL_VOICE_VOCAB.items()):  # default scope
+        for i, (slug, word) in enumerate(MINIMAL_VOICE_VOCAB.items()):
             self.word_tree.insert("", "end", iid=str(i), values=(slug, word, 0, ""))
-        recf = ttk.LabelFrame(f, text="Thu mẫu", padding=6)
-        recf.pack(fill="x", pady=4)
+        ttk.Separator(mid, orient="vertical").grid(row=0, column=1, sticky="ns", padx=15)
+        box = ttk.Frame(mid)
+        box.grid(row=0, column=2, sticky="nsew")
+        rec = ttk.Frame(box)
+        rec.place(relx=.5, rely=.5, anchor="center", relwidth=.98)
+        self.word_var, self.take_var = tk.StringVar(), tk.StringVar()
+        self.cue = tk.StringVar(value="Đọc một lần sau khi bấm Thu mẫu")
+        ttk.Label(rec, textvariable=self.cue, style="Hint.TLabel").pack()
+        ttk.Label(rec, textvariable=self.word_var, style="Word.TLabel").pack()
+        ttk.Label(rec, textvariable=self.take_var, style="Sub.TLabel").pack()
+        self.progress = ttk.Progressbar(rec, length=240)
+        self.progress.pack(pady=(6, 4))
+        self.meter = tk.Canvas(rec, width=260, height=36, bg="white", highlightthickness=0)
+        self.meter.pack(pady=(0, 3))
+        self._levels = []
+        self._paint_levels()
+        controls = ttk.Frame(rec)
+        controls.pack()
         self.dur2_var = tk.StringVar(value="2.0s")
-        ttk.Combobox(recf, textvariable=self.dur2_var, state="readonly",
-                     values=["1.5s", "2.0s", "2.5s", "3.0s"], width=6).pack(side="left")
-        self.sample_btn = ttk.Button(recf, text="Thu mẫu / Dừng", command=self._on_record_sample)
-        self.sample_btn.pack(side="left", padx=4)
-        ttk.Button(recf, text="Nghe mẫu vừa thu", command=self._on_play_sample).pack(side="left")
-        ttk.Button(recf, text="Xóa mẫu vừa thu", command=self._on_delete_sample).pack(side="left", padx=4)
-        ttk.Button(recf, text="Import thư mục .wav", command=self._on_import_dir).pack(side="left", padx=12)
-        trf = ttk.LabelFrame(f, text="Train lại từ giọng thật (không AI)", padding=6)
-        trf.pack(fill="x")
-        rowt = self._row(trf)
+        ttk.Combobox(controls, textvariable=self.dur2_var, state="readonly",
+                     values=["1.5s", "2.0s", "2.5s", "3.0s"], width=5).pack(side="left", padx=8)
+        self.sample_btn = ttk.Button(controls, text="●  Thu mẫu   F8", width=14, style="Main.TButton",
+                                     command=self._on_record_sample)
+        self.sample_btn.pack(side="left")
+        actions = ttk.Frame(rec)
+        actions.pack(pady=6)
+        self.review_buttons = []
+        for name, cmd in (("Nghe lại", self._on_play_sample), ("Xóa mẫu vừa thu", self._on_delete_sample)):
+            b = ttk.Button(actions, text=name, command=cmd, state="disabled")
+            b.pack(side="left", padx=3)
+            self.review_buttons.append(b)
+        steps = ttk.Frame(rec)
+        steps.pack()
+        for name, delta in (("←  Từ trước", -1), ("Từ sau   F9", 1)):
+            ttk.Button(steps, text=name, command=lambda d=delta: self._step_word(d)).pack(side="left", padx=3)
+    def _build_training(self, f):
+        ttk.Label(f, text="Huấn luyện từ hai giọng", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(f, text="HMM và MLP học chung để nhận dạng từ. PocketSphinx chỉ cập nhật từ điển và bộ giải mã.",
+                  style="Hint.TLabel").pack(anchor="w", pady=(4, 15))
+        row = self._row(f)
         self.scope_var = tk.StringVar(value="minimal")
+        for key, name in (("digits", "10 chữ số"), ("minimal", "22 từ thông báo"), ("all", "25 từ mở rộng")):
+            ttk.Radiobutton(row, text=name, value=key, variable=self.scope_var).pack(side="left", padx=(0, 16))
         self.scope_var.trace_add("write", self._on_scope_change)
-        ttk.Radiobutton(rowt, text="10 chữ số (khong..chin)", value="digits",
-                        variable=self.scope_var).pack(side="left")
-        ttk.Radiobutton(rowt, text="22 từ tối giản (khuyến nghị)", value="minimal",
-                        variable=self.scope_var).pack(side="left", padx=8)
-        ttk.Radiobutton(rowt, text="Đủ 25 từ (ASR_VOCAB)", value="all",
-                        variable=self.scope_var).pack(side="left")
-        ttk.Label(rowt, text="Mẫu tối thiểu/từ:").pack(side="left", padx=(12, 2))
+        ttk.Label(row, text="Tối thiểu mỗi từ / người").pack(side="left")
         self.min_var = tk.StringVar(value="3")
-        spin = ttk.Spinbox(rowt, from_=3, to=50, textvariable=self.min_var, width=4,
+        spin = ttk.Spinbox(row, from_=3, to=50, textvariable=self.min_var, width=4,
                            command=self._refresh_counts)
-        spin.pack(side="left")
-        spin.bind("<Return>", lambda _e: self._refresh_counts())
-        spin.bind("<FocusOut>", lambda _e: self._refresh_counts())
+        spin.pack(side="left", padx=8)
+        spin.bind("<Return>", lambda e: self._refresh_counts())
+        spin.bind("<FocusOut>", lambda e: self._refresh_counts())
+        self.readiness = tk.StringVar()
+        ttk.Label(f, textvariable=self.readiness, style="Sub.TLabel").pack(anchor="w", pady=14)
         self.ttsbank_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(rowt, text="Cập nhật bank TTS giọng thật (vi_lpc_bank_real.npz)",
-                        variable=self.ttsbank_var).pack(side="left", padx=12)
-        self.overwrite_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(trf, text="Ghi đè data/tts_bank/vi_lpc_bank.npz (tạo backup .bak)",
-                        variable=self.overwrite_var).pack(anchor="w")
-        ttk.Button(trf, text="Train lại từ giọng thật", command=self._on_train).pack(anchor="w", pady=4)
-        self.log_text = tk.Text(trf, height=9, state="disabled", font=("Consolas", 9), wrap="none")
+        self.overwrite_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(f, text="Tạo hai giọng LPC riêng để đọc thông báo", variable=self.ttsbank_var).pack(anchor="w")
+        ttk.Checkbutton(f, text="Sao lưu bộ giọng cũ trước khi cập nhật", variable=self.overwrite_var).pack(anchor="w")
+        actions = self._row(f, pady=14)
+        self.train_btn = ttk.Button(actions, text="Bắt đầu huấn luyện", style="Main.TButton", command=self._on_train)
+        self.train_btn.pack(side="left")
+        ttk.Button(actions, text="Kiểm tra lại WAV", command=self._refresh_counts).pack(side="left", padx=10)
+        self.train_status = tk.StringVar(value="Kiểm tra số mẫu của cả hai người trước khi bắt đầu.")
+        ttk.Label(actions, textvariable=self.train_status, style="Hint.TLabel").pack(side="left")
+        ttk.Label(f, text="Nhật ký xử lý", style="Sub.TLabel").pack(anchor="w", pady=(0, 6))
+        self.log_text = tk.Text(f, height=5, width=40, state="disabled", font=("Consolas", -13),
+                                bg="#f6f6f3", fg="#343631", bd=0, padx=12, pady=8, wrap="word")
+        scroll = ttk.Scrollbar(f, command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
         self.log_text.pack(fill="both", expand=True)
-        self._select_word(0)
+
+    def _build_check(self, f):
+        ttk.Label(f, text="Kiểm tra nhận dạng", style="Title.TLabel").pack(anchor="w")
+        row = self._row(f, pady=8)
+        self.rec_btn = ttk.Button(row, text="Thu thử", command=self._on_record_toggle)
+        self.rec_btn.pack(side="left")
+        self.dur_var = tk.StringVar(value="2.0s")
+        ttk.Combobox(row, textvariable=self.dur_var, state="readonly",
+                     values=["1.5s", "2.0s", "3.0s", "4.0s"], width=5).pack(side="left", padx=(12, 4))
+        ttk.Button(row, text="Thu hẹn giờ", command=self._on_record_timed).pack(side="left")
+        for name, cmd in (("Mở WAV", self._on_open_wav), ("Nghe lại", self._on_play_wav),
+                          ("Dừng phát", self._on_stop_play)):
+            ttk.Button(row, text=name, command=cmd).pack(side="left", padx=(10, 0))
+        self._plot_frame = ttk.Frame(f, height=54)
+        self._plot_frame.pack(fill="both", expand=True)
+        self._plot_frame.pack_propagate(False)
+        self.empty_wave = ttk.Label(self._plot_frame, text="Thu thử hoặc mở một file WAV. Mẫu thử không dùng để huấn luyện.",
+                                    style="Hint.TLabel")
+        self.empty_wave.place(relx=.5, rely=.5, anchor="center")
+        row = self._row(f, pady=9)
+        ttk.Label(row, text="Bộ mô hình").pack(side="left")
+        self.model_var = tk.StringVar(value="Giọng thật (asr/models_real)")
+        self.model_combo = ttk.Combobox(row, textvariable=self.model_var, state="readonly",
+                                        values=list(MODEL_CHOICES), width=26)
+        self.model_combo.pack(side="left", padx=8)
+        ttk.Label(row, text="Chế độ").pack(side="left")
+        self.mode_var = tk.StringVar(value="hmm")
+        self.mode_combo = ttk.Combobox(row, textvariable=self.mode_var, state="readonly",
+                                       values=["hmm", "hybrid", "adapted", "baseline"], width=10)
+        self.mode_combo.pack(side="left", padx=8)
+        self.btn_recognize = ttk.Button(row, text="Nhận dạng", style="Main.TButton", command=self._on_recognize)
+        self.btn_recognize.pack(side="left")
+        self.mode_help = tk.StringVar()
+        def explain_mode(*args):
+            self.mode_help.set({
+                "hmm": "HMM nhận dạng từng từ đã thu.",
+                "hybrid": "Hybrid kết hợp HMM và mạng MLP để nhận dạng từng từ.",
+                "adapted": "PocketSphinx với từ điển và tham số đã tinh chỉnh.",
+                "baseline": "PocketSphinx với cấu hình cơ sở để so sánh.",
+            }[self.mode_var.get()])
+        self.mode_var.trace_add("write", explain_mode)
+        explain_mode()
+        ttk.Label(f, textvariable=self.mode_help, style="Hint.TLabel").pack(anchor="w")
+        self.result_var = tk.StringVar(value="Kết quả nhận dạng")
+        ttk.Label(f, textvariable=self.result_var, style="Sub.TLabel").pack(anchor="w", pady=(1, 5))
+        ttk.Style(self.root).configure("Result.Treeview", rowheight=24)
+        self.top3 = ttk.Treeview(f, style="Result.Treeview", columns=("word", "prob", "score"), show="headings", height=3)
+        for col, txt in (("word", "Từ"), ("prob", "Xác suất tương đối"), ("score", "Điểm gốc")):
+            self.top3.heading(col, text=txt)
+            self.top3.column(col, width=120, anchor="center")
+        self.top3.pack(fill="x")
+        row = self._row(f, pady=(9, 0))
+        ttk.Button(row, text="Tái tổng hợp LPC + Pitch", command=self._on_resynth).pack(side="left")
+        ttk.Button(row, text="Nghe bản tái tổng hợp", command=self._on_play_resynth).pack(side="left", padx=8)
+        self.metric_var = tk.StringVar()
+        ttk.Label(row, textvariable=self.metric_var, style="Hint.TLabel").pack(side="left")
+
+    def _build_voice(self, f):
+        ttk.Label(f, text="Đọc thông báo", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(f, text="Chọn giọng đã tạo ở mục Huấn luyện để nghe thử một giao dịch.",
+                  style="Hint.TLabel").pack(anchor="w", pady=(5, 24))
+        ttk.Label(f, text="Nội dung cần đọc", style="Sub.TLabel").pack(anchor="w")
+        self.tts_text = tk.StringVar(value="Đã nhận 120.000 đồng")
+        ttk.Entry(f, textvariable=self.tts_text, font=("Segoe UI", -22)).pack(fill="x", ipady=9, pady=10)
+        examples = self._row(f, pady=(0, 20))
+        ttk.Label(examples, text="Thử nhanh", style="Hint.TLabel").pack(side="left", padx=(0, 10))
+        for amount in ("15.000", "125.000", "1.500.000"):
+            ttk.Button(examples, text=amount + " đ",
+                       command=lambda a=amount: self.tts_text.set(f"Đã nhận {a} đồng")).pack(side="left", padx=3)
+        ttk.Separator(f).pack(fill="x", pady=8)
+        self.voice_options = {"Nam 1": SPEAKERS[0], "Nam 2": SPEAKERS[1]}
+        self.voice_options.update({k: k for k in BANK_CHOICES if k not in SPEAKERS})
+        self.bank_var = tk.StringVar(value="Nam 1")
+        row = self._row(f, pady=8)
+        ttk.Label(row, text="Giọng đọc").pack(side="left")
+        ttk.Combobox(row, textvariable=self.bank_var, state="readonly",
+                     values=list(self.voice_options), width=31).pack(side="left", padx=10)
+        ttk.Button(row, text="Nghe thông báo", style="Main.TButton", command=self._on_tts).pack(side="left")
+        ttk.Button(row, text="Dừng phát", command=self._on_stop_play).pack(side="left", padx=8)
+        self.oov_var = tk.StringVar()
+        ttk.Label(f, textvariable=self.oov_var, style="Hint.TLabel", wraplength=700).pack(anchor="w", pady=10)
+
+    def _paint_levels(self):
+        self.meter.delete("all")
+        for i, level in enumerate(([0] * 52 + self._levels)[-52:]):
+            h = max(1, min(16, int(32 * level ** .5)))
+            self.meter.create_line(3 + 5*i, 18-h, 3 + 5*i, 18+h, width=3,
+                                   fill="#b13a38" if level > .98 else "#242522" if h > 1 else "#c9cac4")
+
+    def _on_level(self, payload):
+        remaining, level = payload
+        self.cue.set(f"Đang thu   ·   Còn {remaining:.1f} giây")
+        self._levels.append(level)
+        self._paint_levels()
+
+    def _update_prompt(self):
+        slug = self._current_slug()
+        if not slug:
+            return
+        if self.word_var.get() != ASR_VOCAB[slug] or not (self._last_sample or self._recording):
+            self._levels.clear()
+            self._paint_levels()
+        self.word_var.set(ASR_VOCAB[slug])
+        n = self.counts.get(slug, 0)
+        target = max(20, self.minimum)
+        self.take_var.set(f"{n} / {target} mẫu")
+        self.progress.configure(value=min(n, target), maximum=target)
+        if self._last_sample and self._last_sample.parent != RAW_DIR / self.speaker_var.get() / slug:
+            self._last_sample = None
+        for button in self.review_buttons:
+            button.config(state="normal" if self._last_sample and not self._recording else "disabled")
+        if not self._recording:
+            self.cue.set("Đã lưu mẫu vừa thu" if self._last_sample else "Bấm Thu mẫu rồi đọc một lần")
 
     # ------------------------------ device / word list ------------------------------
 
@@ -387,7 +571,7 @@ class SpeechLabGUI:
         return pick_default_input_device(self._devices) or {}
 
     def _step_word(self, delta: int) -> None:
-        if self._slugs:
+        if self._slugs and not self._recording:
             self._select_word((self._word_idx + delta) % len(self._slugs))
 
     def _select_word(self, idx: int) -> None:
@@ -397,7 +581,7 @@ class SpeechLabGUI:
             self.word_tree.selection_set(iid)
             self.word_tree.see(iid)
         slug = self._slugs[idx]
-        self.word_var.set(f"{ASR_VOCAB[slug]}  ({slug})")
+        self._update_prompt()
 
     def _on_word_select(self, _evt=None) -> None:
         sel = self.word_tree.selection()
@@ -408,7 +592,7 @@ class SpeechLabGUI:
         except ValueError:
             return
         slug = self._slugs[self._word_idx]
-        self.word_var.set(f"{ASR_VOCAB[slug]}  ({slug})")
+        self._update_prompt()
 
     def _current_slug(self) -> str | None:
         if not self._slugs:
@@ -436,22 +620,55 @@ class SpeechLabGUI:
         self._select_word(0)
         self._refresh_counts()
 
+    def _next_missing(self):
+        if self._recording:
+            return
+        for offset in range(1, len(self._slugs) + 1):
+            idx = (self._word_idx + offset) % len(self._slugs)
+            if self.counts.get(self._slugs[idx], 0) < max(20, self.minimum):
+                self._select_word(idx)
+                return
+        self.cue.set("Đã đạt mục tiêu cho tất cả các từ")
+
+    def _choose_voice(self, person):
+        if person == self.speaker_var.get() or self._recording:
+            return
+        self.speaker_var.set(person)
+        for btn, voice in zip(self.speaker_buttons, SPEAKERS):
+            btn.configure(style="Main.TButton" if voice == person else "TButton")
+        self._change_speaker()
+
+    def _change_speaker(self, event=None):
+        self._last_sample = None
+        self.bank_var.set(f"Nam {SPEAKERS.index(self.speaker_var.get()) + 1}")
+        self._refresh_counts()
+
     def _refresh_counts(self) -> None:
         try:
             from data.import_real_audio import count_raw_samples
 
-            counts = count_raw_samples(RAW_DIR)
-        except Exception:
-            counts = {}
+            everyone = {person: count_raw_samples(RAW_DIR / person) for person in SPEAKERS}
+        except OSError as exc:
+            self.status_var.set(str(exc))
+            return
+        self.counts = everyone[self.speaker_var.get()]
         try:
-            min_per = max(3, int(self.min_var.get()))
-        except Exception:
-            min_per = 3
+            self.minimum = max(3, int(self.min_var.get()))
+        except ValueError:
+            self.minimum = 3
+        goal = max(20, self.minimum)
         for iid in self.word_tree.get_children():
             slug = self.word_tree.set(iid, "slug")
-            n = int(counts.get(slug, 0))
+            n = self.counts.get(slug, 0)
             self.word_tree.set(iid, "n", str(n))
-            self.word_tree.set(iid, "state", "Đủ" if n >= min_per else "Thiếu")
+            state = "Đạt mục tiêu" if n >= goal else "Đủ tối thiểu" if n >= self.minimum else "Chưa đủ" if n else "Chưa thu"
+            self.word_tree.set(iid, "state", state)
+        self.readiness.set("      •      ".join(
+            f"Nam {SPEAKERS.index(v)+1}   {sum(c.get(w, 0) >= self.minimum for w in self._slugs)}/{len(self._slugs)} từ đủ mẫu"
+            for v, c in everyone.items()))
+        done = sum(min(goal, self.counts.get(w, 0)) for w in self._slugs)
+        self.summary.set(f"{len(self._slugs)} từ   •   Mục tiêu {goal} mẫu mỗi từ   •   Đã thu {done}/{goal * len(self._slugs)}")
+        self._update_prompt()
 
     # ------------------------------- tab 1: WAV / STT -------------------------------
 
@@ -505,13 +722,14 @@ class SpeechLabGUI:
         if not dev:
             messagebox.showerror("Thu âm", "Không có thiết bị input khả dụng.")
             return
+        self._capture_kind = kind
         self._recording = True
         self._stop_rec = False
         self._on_rec_state(True)  # main thread: flip record buttons to "Dừng"
-        threading.Thread(target=self._record_worker, args=(dev, seconds, kind, slug),
+        threading.Thread(target=self._record_worker, args=(dev, seconds, kind, slug, self.speaker_var.get()),
                          daemon=True).start()
 
-    def _record_worker(self, dev: dict, seconds: float | None, kind: str, slug: str | None) -> None:
+    def _record_worker(self, dev: dict, seconds: float | None, kind: str, slug: str | None, speaker: str = SPEAKERS[0]) -> None:
         chunks: list[np.ndarray] = []
 
         def cb(indata, frames, _t, _status) -> None:
@@ -524,7 +742,13 @@ class SpeechLabGUI:
             stream.start()
             try:
                 deadline = time.monotonic() + seconds if seconds else None
+                last_chunk = 0
                 while not self._closing and not self._stop_rec:
+                    if kind == "sample" and deadline and len(chunks) > last_chunk:
+                        recent = chunks[last_chunk:]
+                        last_chunk += len(recent)
+                        peak = max(float(np.max(np.abs(c))) for c in recent if c.size)
+                        self._ui_queue.put(("level", (max(0, deadline - time.monotonic()), peak)))
                     if deadline is not None and time.monotonic() >= deadline:
                         break
                     time.sleep(0.03)
@@ -539,7 +763,7 @@ class SpeechLabGUI:
                         self._stream = None
             data = np.concatenate(chunks, axis=0) if chunks else np.zeros((0, ch), np.float32)
             sig = resample_to_16k(data, sr)
-            self._ui_queue.put(("record_done", {"kind": kind, "slug": slug, "sig": sig,
+            self._ui_queue.put(("record_done", {"kind": kind, "speaker": speaker, "slug": slug, "sig": sig,
                                                 "valid": validate_recording_signal(sig, TARGET_SR)}))
         except Exception as exc:  # noqa: BLE001
             self._ui_queue.put(("error", f"Thu âm lỗi: {type(exc).__name__}: {exc}"))
@@ -566,15 +790,27 @@ class SpeechLabGUI:
         else:
             now = datetime.now()
             slug = p["slug"]
-            path = RAW_DIR / slug / f"{slug}_{now:%Y%m%d_%H%M%S}_{now.microsecond // 1000:03d}.wav"
+            path = RAW_DIR / p["speaker"] / slug / f"{slug}_{now:%Y%m%d_%H%M%S}_{now.microsecond // 1000:03d}.wav"
             save_wav(path, p["sig"], TARGET_SR)
-            self._last_sample = path
+            self._last_sample = path if p["speaker"] == self.speaker_var.get() else None
             self._append_log(f"Đã lưu mẫu: {path}")
             self._refresh_counts()
 
     def _on_rec_state(self, recording: bool) -> None:
-        self.rec_btn.config(text="Dừng" if recording else "Thu / Dừng")
-        self.sample_btn.config(text="Dừng" if recording else "Thu mẫu / Dừng")
+        sample = getattr(self, "_capture_kind", None) == "sample"
+        self.rec_btn.config(text="Dừng thu" if recording else "Thu thử")
+        self.sample_btn.config(text="Dừng thu" if recording else "●  Thu mẫu   F8",
+                               style="Stop.TButton" if recording else "Main.TButton")
+        for button in self.speaker_buttons:
+            button.config(state="disabled" if recording else "normal")
+        self.word_tree.configure(selectmode="none" if recording else "browse")
+        for button in self.nav:
+            button.config(state="disabled" if recording else "normal")
+        self._update_prompt()
+        if recording and sample:
+            self._levels.clear()
+            self._paint_levels()
+            self.cue.set("Đang mở micro…")
 
     def _on_recognize(self) -> None:
         if self._wav_path is None:
@@ -663,7 +899,12 @@ class SpeechLabGUI:
         if not text:
             messagebox.showinfo("TTS", "Nhập câu số tiền trước.")
         else:
-            self._bg(self._tts_run, text, BANK_CHOICES[self.bank_var.get()])
+            bank = BANK_CHOICES[self.voice_options[self.bank_var.get()]]
+            if not bank.exists():
+                self.oov_var.set("Chưa có giọng này. Vào Huấn luyện và chọn tạo hai giọng LPC.")
+                return
+            self.oov_var.set("Đang tổng hợp…")
+            self._bg(self._tts_run, text, bank)
 
     def _tts_run(self, text: str, bank: Path) -> None:
         try:
@@ -681,7 +922,7 @@ class SpeechLabGUI:
 
     def _on_tts_done(self, p: dict) -> None:
         oov = p["meta"].get("oov_words") or []
-        self.oov_var.set("OOV: " + (", ".join(oov) if oov else "không"))
+        self.oov_var.set("Thiếu từ " + ", ".join(oov) if oov else "Đã tổng hợp bằng LPC và Pitch.")
         self._append_log(f"TTS -> {p['path']} ({p['meta'].get('duration_s', '?')}s)")
         self._play(p["sig"])
 
@@ -730,14 +971,14 @@ class SpeechLabGUI:
         src = filedialog.askdirectory(title="Chọn thư mục chứa .wav giọng thật")
         if src:
             self._append_log(f"Import từ: {src}")
-            self._bg(self._import_run, src)
+            self._bg(self._import_run, src, self.speaker_var.get())
 
-    def _import_run(self, src: str) -> None:
+    def _import_run(self, src: str, speaker: str) -> None:
         try:
             from data.import_real_audio import import_real_audio
 
             self._ui_queue.put(("import_done", import_real_audio(src, RAW_DIR.parent,
-                                                                 copy_to_raw=True)))
+                                                                 copy_to_raw=True, speaker=speaker)))
         except Exception as exc:  # noqa: BLE001
             self._ui_queue.put(("error", f"Import lỗi: {type(exc).__name__}: {exc}"))
 
@@ -762,47 +1003,41 @@ class SpeechLabGUI:
             min_per = 3
         from data.import_real_audio import check_training_readiness, count_raw_samples
 
-        ready, missing, warns = check_training_readiness(count_raw_samples(RAW_DIR), scope, min_per)
-        for w in warns:
-            self._append_log(f"[thiếu] {w}")
-        if not ready:
-            messagebox.showwarning("Chưa đủ mẫu",
-                                   "Thiếu mẫu tối thiểu:\n"
-                                   + "\n".join(f"  {s}: {h}/{n}" for s, h, n in missing))
-            return
-        bank_out, overwrite = None, self.overwrite_var.get()
-        if self.ttsbank_var.get():
-            bank_out = (ROOT / "data" / "tts_bank" / "vi_lpc_bank.npz" if overwrite
-                        else ROOT / "data" / "tts_bank" / "vi_lpc_bank_real.npz")
-            if overwrite and not messagebox.askyesno(
-                    "Ghi đè bank mặc định",
-                    "Sẽ GHI ĐÈ data/tts_bank/vi_lpc_bank.npz (tự tạo .bak). Tiếp tục?"):
+        for person in SPEAKERS:
+            ready, missing, _ = check_training_readiness(count_raw_samples(RAW_DIR / person), scope, min_per)
+            if not ready:
+                messagebox.showwarning("Chưa đủ mẫu", person + "\n" +
+                                       "\n".join(f"{ASR_VOCAB.get(s,s)}: {h}/{n}" for s, h, n in missing))
                 return
-        self._append_log(f"Train bắt đầu (scope={scope}, min={min_per})...")
-        self._training = True  # main thread: gate double-clicks before the worker starts
-        self._bg(self._train_run, scope, bank_out, overwrite)
+        self.train_btn.config(state="disabled")
+        self.train_status.set("Đang huấn luyện…")
+        self._training = True
+        self._bg(self._train_run, scope, min_per, self.ttsbank_var.get(), self.overwrite_var.get())
 
-    def _train_run(self, scope: str, bank_out: Path | None, overwrite: bool) -> None:
+    def _train_run(self, scope: str, minimum: int, build_tts: bool, backup: bool) -> None:
         ok = True
         try:
-            if overwrite and bank_out is not None:
-                for src in (bank_out, bank_out.with_suffix(".json")):
-                    if src.exists():
-                        shutil.copy2(src, Path(str(src) + ".bak"))
-                        self._ui_queue.put(("log", f"backup: {src.name} -> .bak\n"))
             steps = [
                 ["-m", "data.import_real_audio", "--src", "data/real_voice/raw",
-                 "--out", "data/real_voice"],
+                 "--out", "data/real_voice", "--require-scope", scope, "--minimum", str(minimum)],
                 ["-m", "asr.build_lexicon_lm", "--data-dir", "data/real_voice",
                  "--models-dir", "asr/models_real"],
                 ["-m", "asr.train_eval", "--data-dir", "data/real_voice",
                  "--models-dir", "asr/models_real", "--reports-dir", "asr/reports_real",
                  "--skip-trial"],
             ]
-            if bank_out is not None:
-                steps.append(["-m", "tts.build_unit_bank", "--from-dir", "data/real_voice/raw",
-                              "--out", bank_out.relative_to(ROOT).as_posix()])
+            if build_tts:
+                for person in SPEAKERS:
+                    bank = BANK_CHOICES[person]
+                    if backup:
+                        for src in (bank, bank.with_suffix(".json")):
+                            if src.exists():
+                                shutil.copy2(src, str(src) + ".bak")
+                    steps.append(["-m", "tts.build_unit_bank", "--from-dir", f"data/real_voice/raw/{person}",
+                                  "--out", bank.relative_to(ROOT).as_posix()])
+            labels = ("Kiểm tra WAV", "Tạo từ điển", "Huấn luyện HMM và MLP", "Tạo giọng Nam 1", "Tạo giọng Nam 2")
             for i, args in enumerate(steps, 1):
+                self._ui_queue.put(("step", f"Bước {i}/{len(steps)}   ·   {labels[i-1]}"))
                 if self._closing:
                     ok = False
                     break
@@ -828,6 +1063,8 @@ class SpeechLabGUI:
 
     def _on_train_done(self, ok: bool) -> None:
         self._training = False
+        self.train_btn.config(state="normal")
+        self.train_status.set("Đã hoàn tất" if ok else "Đã dừng. Xem nhật ký bên dưới.")
         self._refresh_counts()
         if ok:
             self._append_log("TRAIN XONG: asr/models_real + asr/reports_real đã cập nhật. "
@@ -862,7 +1099,8 @@ class SpeechLabGUI:
             from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
             from matplotlib.figure import Figure
 
-            fig = Figure(figsize=(7.6, 1.9), dpi=100)
+            self.empty_wave.place_forget()
+            fig = Figure(figsize=(6, 1.2), dpi=100, layout="constrained")
             self._ax = fig.add_subplot(111)
             self._canvas = FigureCanvasTkAgg(fig, master=self._plot_frame)
             self._canvas.get_tk_widget().pack(fill="both", expand=True)
@@ -872,6 +1110,10 @@ class SpeechLabGUI:
             return False
 
     def _draw_wave(self) -> None:
+        if self._resynth_sig is None:
+            self.result_var.set("Kết quả nhận dạng")
+            self.metric_var.set("")
+            self.top3.delete(*self.top3.get_children())
         if not self._ensure_canvas():
             return
         ax = self._ax
@@ -881,7 +1123,7 @@ class SpeechLabGUI:
             ax.set_title("Chưa có tín hiệu")
         else:
             step = max(1, sig.size // 4000)
-            ax.plot(np.arange(sig.size)[::step] / TARGET_SR, sig[::step], lw=0.6, label="gốc")
+            ax.plot(np.arange(sig.size)[::step] / TARGET_SR, sig[::step], lw=0.8, color="#242522", label="gốc")
             r = self._resynth_sig
             if r is not None and r.size:
                 step2 = max(1, r.size // 4000)
@@ -912,6 +1154,8 @@ class SpeechLabGUI:
         self.log_text.config(state="disabled")
 
     def _on_error(self, msg: str) -> None:
+        if msg.startswith("TTS"):
+            self.oov_var.set("Không tạo được âm thanh.")
         self._append_log(f"[LỖI] {msg}")
         messagebox.showerror("Lỗi", msg)
 
@@ -919,6 +1163,7 @@ class SpeechLabGUI:
         if self._closing:
             return
         handlers = {
+            "level": self._on_level, "step": self.train_status.set,
             "log": self._append_log, "error": self._on_error,
             "rec_state": self._on_rec_state, "record_done": self._on_record_done,
             "wav_loaded": self._on_wav_loaded, "stt_done": self._on_stt_done,

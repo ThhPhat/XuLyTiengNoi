@@ -6,7 +6,7 @@ var SHELL = ["/", "/styles.css", "/app.js", "/manifest.webmanifest"];
 
 self.addEventListener("install", function (e) {
   e.waitUntil(
-    caches.open("soundbox-shell-v1").then(function (c) {
+    caches.open("soundbox-shell-v2").then(function (c) {
       return c.addAll(SHELL);
     }).then(function () {
       return self.skipWaiting();
@@ -18,7 +18,7 @@ self.addEventListener("activate", function (e) {
   e.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(keys.map(function (k) {
-        if (k !== "soundbox-shell-v1") return caches.delete(k);
+        if (k !== "soundbox-shell-v2") return caches.delete(k);
         return null;
       }));
     }).then(function () {

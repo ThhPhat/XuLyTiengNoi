@@ -70,6 +70,9 @@ def build_from_dir(src_dir: str | Path, out_npz: str | Path = BANK_DIR / "vi_lpc
 
     src = Path(src_dir)
     out_path = Path(out_npz)
+    from data.import_real_audio import SPEAKERS
+    if any((src / name).is_dir() for name in SPEAKERS):
+        raise ValueError("Chọn riêng raw/speaker_01 hoặc raw/speaker_02 để tạo một giọng.")
     wavs = sorted(p for p in src.rglob("*") if p.is_file() and p.suffix.lower() == ".wav")
     by_slug: dict[str, list[dict]] = {}
     for p in wavs:
@@ -139,7 +142,7 @@ def build_from_dir(src_dir: str | Path, out_npz: str | Path = BANK_DIR / "vi_lpc
         "created_at": datetime.now(timezone.utc).isoformat(),
         "source": "real_voice",
         "sources_used": ["real_voice"],
-        "preferred_voice": None,
+        "preferred_voice": src.name if src.name in SPEAKERS else None,
         "sr": SR, "order": order, "hop_ms": 10.0, "win_ms": 25.0,
         "n_units": len(meta),
         "missing_slugs": missing_slugs,
