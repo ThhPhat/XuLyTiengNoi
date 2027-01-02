@@ -63,8 +63,8 @@ def list_input_devices(devices: list[dict] | None = None,
     if devices is None:
         import sounddevice as sd
 
-        devices = sd.query_devices()
-        hostapis = sd.query_hostapis()
+        devices = list(sd.query_devices())
+        hostapis = list(sd.query_hostapis())
     api_names = {i: str(h.get("name", i)) for i, h in enumerate(hostapis or [])}
     raw: list[dict] = []
     for d in devices:
@@ -993,7 +993,7 @@ class SpeechLabGUI:
         self.transcript.configure(state="disabled")
 
     def _on_recognize(self) -> None:
-        if self._wav_path is None:
+        if self._wav_path is None or self._wav_sig is None:
             messagebox.showinfo("Nhận dạng", "Chưa có WAV: mở file hoặc thu mic trước.")
             return
         wav, models_dir = self._wav_path, MODEL_CHOICES[self.model_var.get()]
@@ -1302,6 +1302,8 @@ class SpeechLabGUI:
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, encoding="utf-8", errors="replace", bufsize=1)
                 self._proc = proc
+                if proc.stdout is None:
+                    raise RuntimeError("Không mở được luồng nhật ký huấn luyện.")
                 for line in proc.stdout:
                     if self._closing:
                         break
@@ -1337,8 +1339,7 @@ class SpeechLabGUI:
             import sounddevice as sd
 
             dev = pick_default_output_device()
-            sd.play(np.ascontiguousarray(sig, dtype=np.float32), int(sr),
-                    **({"device": dev} if dev is not None else {}))
+            sd.play(np.ascontiguousarray(sig, dtype=np.float32), int(sr), device=dev)
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("Phát", f"Không phát được: {exc}")
 
@@ -1372,7 +1373,9 @@ class SpeechLabGUI:
             self.metric_var.set("")
         if not self._ensure_canvas():
             return
-        ax = self._ax
+        ax, canvas = self._ax, self._canvas
+        if ax is None or canvas is None:
+            return
         ax.clear()
         sig = self._wav_sig
         if sig is None or sig.size == 0:
@@ -1388,7 +1391,7 @@ class SpeechLabGUI:
                 ax.legend(loc="upper right", fontsize=8)
             ax.set_xlabel("thời gian (s)")
             ax.set_ylabel("biên độ")
-        self._canvas.draw_idle()
+        canvas.draw_idle()
 
     # ------------------------------ queue / threading ------------------------------
 
