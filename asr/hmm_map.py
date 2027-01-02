@@ -63,6 +63,8 @@ class UBMMAPModel:
     word_models: dict[str, object] = field(default_factory=dict)
     word_list: list[str] = field(default_factory=list)
 
+    digit_model: dict | None = None
+
     def score_word(self, feats: np.ndarray, word: str) -> float:
         m = self.word_models.get(word)
         if m is None:
@@ -148,6 +150,8 @@ def train_ubm_and_map(train_entries: list[dict], base_dir: Path, seed: int = 42)
     if missing:
         raise RuntimeError(f"No usable frames for {sorted(missing)}")
     print(f"  [hmm_map] MAP-adapted HMMs for {len(model.word_models)}/{len(model.word_list)} words (tau={TAU})")
+    from asr.digits import train_digits
+    model.digit_model = train_digits(train_entries, base_dir)
     return model
 
 

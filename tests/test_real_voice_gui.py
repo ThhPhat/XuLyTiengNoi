@@ -640,13 +640,78 @@ class TestHeadlessTkSmoke(unittest.TestCase):
         with mock.patch.object(gui, "TMP_DIR", tmp):
             _FakeStream.instances = []
             with mock.patch.dict(sys.modules, {"sounddevice": _fake_sd_module()}):
-                g._record_worker({"index": 7, "sr": 16000, "channels": 1}, 0.05, "preview", None)
+                g._record_worker({"index": 7, "sr": 16000, "channels": 1}, 0.5, "preview", None)
             self.assertEqual(len(_FakeStream.instances), 1)
             self.assertIsNotNone(_FakeStream.instances[0].kwargs["callback"])
             g._poll_queue()  # drain record_done / rec_state events
             self.assertIsNotNone(g._wav_sig)
-            self.assertGreaterEqual(g._wav_sig.size, 8000)  # the 1 s callback block was captured
+            self.assertEqual(g._wav_sig.size, 8000)  # trim 1 s callback to the requested 0.5 s
+            self.assertIn("0.5 giây", g.preview_time.get())
             self.assertTrue((tmp / "gui_preview.wav").exists())
+
+    def test_windows_live_inputs(self):
+        import types
+
+        g = self._make_gui()
+        sc = mock.MagicMock()
+        mix = types.SimpleNamespace(id="mix", name="Stereo Mix")
+        mic = types.SimpleNamespace(id="usb", name="USB Mic")
+        other = types.SimpleNamespace(id="other", name="USB Mic")
+        sc.all_microphones.return_value = [mic, mix]
+        sc.default_microphone.return_value = mix
+        with mock.patch.dict(sys.modules, {"soundcard": sc}), mock.patch.object(sys, "platform", "win32"):
+            g._refresh_devices()
+            self.assertEqual(g._current_input_device()["endpoint"], "mix")
+            self.assertIn("Mặc định Windows", g.dev_var.get())
+            sc.default_microphone.return_value = mic
+            g._refresh_devices()
+            self.assertEqual(g._current_input_device()["endpoint"], "usb")
+            sc.all_microphones.return_value = [mic, mix, other]
+            g._refresh_devices()
+            self.assertEqual(len(g.dev_combo["values"]), 3)
+            g.dev_combo.current(2)
+            g._choose_input()
+            sc.all_microphones.return_value = [other, mic, mix]
+            sc.default_microphone.return_value = mix
+            g._refresh_devices()
+            self.assertEqual(g._current_input_device()["endpoint"], "other")
+            sc.all_microphones.return_value = [mic, mix]
+            g._refresh_devices()
+            self.assertEqual(g._current_input_device()["endpoint"], "mix")
+            sc.all_microphones.return_value = []
+            g._refresh_devices()
+            self.assertFalse(g._current_input_device())
+            self.assertFalse(g.dev_combo["values"])
+
+    def test_capture_selected_windows_endpoint(self):
+        g = self._make_gui()
+        with mock.patch("gui.windows_recorder") as source:
+            recorder = source.return_value.__enter__.return_value
+            recorder.record.return_value = np.ones((1920, 2), dtype=np.float32) * .1
+            g._record_worker({"endpoint": "usb"}, .2, "preview", None)
+            source.assert_called_once_with("usb")
+            self.assertEqual(recorder.record.call_count, 5)
+            result = next(data for key, data in g._ui_queue.queue if key == "record_done")
+            self.assertEqual(len(result["sig"]), 3200)
+
+    def test_count_in_cancel_and_clocks(self):
+        g = self._make_gui()
+        g._capture_kind = "preview"
+        g.count_in.set(True)
+        g._on_rec_state(True)
+        self.assertIn("3 giây", g.preview_time.get())
+        self.assertEqual(str(g.dev_combo["state"]), "disabled")
+        g._on_record_toggle()
+        with mock.patch("gui._open_input_stream") as opened:
+            g._record_worker({}, 2, "preview", None, count_in=True)
+            g._poll_queue()
+            opened.assert_not_called()
+        self.assertFalse(g._recording)
+        self.assertEqual(g.preview_time.get(), "Micro đang tắt")
+        self.assertEqual(str(g.dev_combo["state"]), "readonly")
+        g._on_level(("sample", "Còn 1.2 giây", True, .25))
+        self.assertIn("1.2 giây", g.cue.get())
+        self.assertEqual(g._levels[-1], .25)
 
     def test_stt_error_reenables_recognize_button(self):
         import gui

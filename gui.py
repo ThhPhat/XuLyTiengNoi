@@ -1,6 +1,6 @@
 """Speech Lab GUI (python gui.py): WAV/Mic STT + LPC+Pitch resynth/TTS + real-voice
 capture & 100% no-AI retrain (lexicon/LM + HMM-MAP + MLP -> asr/models_real).
-Device selection never hardcodes indexes; loopback-style inputs are filtered out."""
+Windows capture follows active Core Audio endpoints by ID."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -38,6 +39,9 @@ TMP_DIR = ROOT / "data" / "real_voice" / "tmp"
 from data.import_real_audio import SPEAKERS
 
 RAW_DIR = ROOT / "data" / "real_voice" / "raw"
+TRIAL_NAMES = {speaker: f"HMM thử · Nam {i}" for i, speaker in enumerate(SPEAKERS, 1)}
+MODEL_CHOICES.update({name: ROOT / "asr" / "models_trial" / speaker
+                      for speaker, name in TRIAL_NAMES.items()})
 
 # --------------------------- pure helpers (no Tk needed) ---------------------------
 
@@ -98,6 +102,46 @@ def pick_default_input_device(devices: list[dict], default_idx: int | None = Non
         if re.search(r"\bmic(?:rophone)?\b", low) or "headset" in low:
             return d
     return devices[0]
+
+
+def windows_inputs():
+    """Return active capture endpoints only, including virtual inputs enabled by Windows."""
+    import soundcard as sc
+
+    devices = [{"endpoint": mic.id, "name": mic.name} for mic in sc.all_microphones()]
+    try:
+        default = sc.default_microphone().id if devices else None
+    except (OSError, RuntimeError):
+        default = None
+    devices.sort(key=lambda d: d["endpoint"] != default)
+    seen = {}
+    for dev in devices:
+        name = dev["name"]
+        seen[name] = seen.get(name, 0) + 1
+        suffix = f" ({seen[name]})" if seen[name] > 1 else ""
+        dev["default"] = dev["endpoint"] == default
+        dev["label"] = ("Mặc định Windows · " if dev["default"] else "") + name + suffix
+    return devices
+
+
+@contextmanager
+def windows_recorder(endpoint):
+    """Create and release the WASAPI client on the capture thread."""
+    import ctypes
+    import soundcard as sc
+
+    ole = ctypes.windll.ole32
+    result = ole.CoInitializeEx(None, 0)
+    if result < 0:
+        raise OSError(f"Không khởi tạo được Windows Audio ({result})")
+    try:
+        mic = next((m for m in sc.all_microphones() if m.id == endpoint), None)
+        if mic is None:
+            raise RuntimeError("Thiết bị đã ngắt kết nối. Hãy chọn lại micro.")
+        with mic.recorder(samplerate=48000) as recorder:
+            yield recorder
+    finally:
+        ole.CoUninitialize()
 
 
 def pick_default_output_device() -> int | None:
@@ -200,6 +244,7 @@ class SpeechLabGUI:
         self._stop_rec = False
         self._training = False
         self._devices: list[dict] = []
+        self._manual_endpoint = None
         self._wav_sig: np.ndarray | None = None
         self._wav_path: Path | None = None
         self._resynth_sig: np.ndarray | None = None
@@ -213,6 +258,8 @@ class SpeechLabGUI:
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         if auto_start_poll:
             root.after(50, self._poll_queue)
+            if sys.platform == "win32":
+                root.after(2000, self._watch_inputs)
 
     # ------------------------------- UI construction -------------------------------
 
@@ -284,7 +331,14 @@ class SpeechLabGUI:
         self.dev_var = tk.StringVar()
         self.dev_combo = ttk.Combobox(self.mic, textvariable=self.dev_var, state="readonly", width=28)
         self.dev_combo.pack(side="left", padx=12, fill="x", expand=True)
-        ttk.Button(self.mic, text="Làm mới", command=self._refresh_devices).pack(side="left")
+        if sys.platform == "win32":
+            self.dev_combo.configure(postcommand=self._refresh_devices)
+            self.dev_combo.bind("<<ComboboxSelected>>", self._choose_input)
+        self.refresh_btn = ttk.Button(self.mic, text="Làm mới", command=self._refresh_devices)
+        self.refresh_btn.pack(side="left")
+        self.count_in = tk.BooleanVar(value=False)
+        self.count_in_btn = ttk.Checkbutton(self.mic, text="Đếm ngược 3 giây", variable=self.count_in)
+        self.count_in_btn.pack(side="left", padx=10)
         self.status_var = tk.StringVar()
         ttk.Label(self.mic, textvariable=self.status_var, foreground="#a53b30",
                   wraplength=185).pack(side="left")
@@ -364,7 +418,8 @@ class SpeechLabGUI:
         rec.place(relx=.5, rely=.5, anchor="center", relwidth=.98)
         self.word_var, self.take_var = tk.StringVar(), tk.StringVar()
         self.cue = tk.StringVar(value="Đọc một lần sau khi bấm Thu mẫu")
-        ttk.Label(rec, textvariable=self.cue, style="Hint.TLabel").pack()
+        self.sample_clock = ttk.Label(rec, textvariable=self.cue, style="Sub.TLabel")
+        self.sample_clock.pack()
         ttk.Label(rec, textvariable=self.word_var, style="Word.TLabel").pack()
         ttk.Label(rec, textvariable=self.take_var, style="Sub.TLabel").pack()
         self.progress = ttk.Progressbar(rec, length=240)
@@ -393,6 +448,12 @@ class SpeechLabGUI:
         for name, delta in (("←  Từ trước", -1), ("Từ sau   F9", 1)):
             ttk.Button(steps, text=name, command=lambda d=delta: self._step_word(d)).pack(side="left", padx=3)
     def _build_training(self, f):
+        trial = self._row(f, pady=(0, 8))
+        self.trial_btn = ttk.Button(trial, text="Huấn luyện thử", command=self._on_trial)
+        self.trial_btn.pack(side="left")
+        ttk.Label(trial, text="HMM cho người đang chọn ở Thu mẫu · Từ có ít nhất 3 WAV hợp lệ",
+                  style="Hint.TLabel").pack(side="left", padx=10)
+        ttk.Separator(f).pack(fill="x", pady=(0, 8))
         ttk.Label(f, text="Huấn luyện từ hai giọng", style="Title.TLabel").pack(anchor="w")
         ttk.Label(f, text="HMM và MLP học chung để nhận dạng từ. PocketSphinx chỉ cập nhật từ điển và bộ giải mã.",
                   style="Hint.TLabel").pack(anchor="w", pady=(4, 15))
@@ -429,7 +490,11 @@ class SpeechLabGUI:
         self.log_text.pack(fill="both", expand=True)
 
     def _build_check(self, f):
-        ttk.Label(f, text="Kiểm tra nhận dạng", style="Title.TLabel").pack(anchor="w")
+        header = self._row(f)
+        ttk.Label(header, text="Kiểm tra nhận dạng", style="Title.TLabel").pack(side="left")
+        self.preview_time = tk.StringVar(value="Micro đang tắt")
+        self.preview_clock = ttk.Label(header, textvariable=self.preview_time, style="Sub.TLabel")
+        self.preview_clock.pack(side="right")
         row = self._row(f, pady=8)
         self.rec_btn = ttk.Button(row, text="Thu thử", command=self._on_record_toggle)
         self.rec_btn.pack(side="left")
@@ -453,31 +518,52 @@ class SpeechLabGUI:
                                         values=list(MODEL_CHOICES), width=26)
         self.model_combo.pack(side="left", padx=8)
         ttk.Label(row, text="Chế độ").pack(side="left")
-        self.mode_var = tk.StringVar(value="hmm")
+        self.mode_var = tk.StringVar(value="Chuỗi số")
         self.mode_combo = ttk.Combobox(row, textvariable=self.mode_var, state="readonly",
-                                       values=["hmm", "hybrid", "adapted", "baseline"], width=10)
+                                       width=12)
         self.mode_combo.pack(side="left", padx=8)
         self.btn_recognize = ttk.Button(row, text="Nhận dạng", style="Main.TButton", command=self._on_recognize)
         self.btn_recognize.pack(side="left")
         self.mode_help = tk.StringVar()
         def explain_mode(*args):
+            self.top3.pack_forget()
+            self.transcript.pack_forget()
+            (self.transcript if self.mode_var.get() == "Chuỗi số" else self.top3).pack(fill="x")
+            self._clear_result()
             self.mode_help.set({
+                "Chuỗi số": "Đọc các chữ số liên tiếp. Khi dừng thu, lời nói sẽ tự chuyển thành văn bản.",
                 "hmm": "HMM nhận dạng từng từ đã thu.",
                 "hybrid": "Hybrid kết hợp HMM và mạng MLP để nhận dạng từng từ.",
                 "adapted": "PocketSphinx với từ điển và tham số đã tinh chỉnh.",
                 "baseline": "PocketSphinx với cấu hình cơ sở để so sánh.",
             }[self.mode_var.get()])
-        self.mode_var.trace_add("write", explain_mode)
-        explain_mode()
+        def select_model(*args):
+            modes = ["Chuỗi số", "hmm"]
+            if self.model_var.get() not in TRIAL_NAMES.values():
+                modes.extend(["hybrid", "adapted", "baseline"])
+            self.mode_combo.configure(values=modes)
+            self.mode_var.set(self.mode_var.get() if self.mode_var.get() in modes else modes[0])
+
         ttk.Label(f, textvariable=self.mode_help, style="Hint.TLabel").pack(anchor="w")
         self.result_var = tk.StringVar(value="Kết quả nhận dạng")
         ttk.Label(f, textvariable=self.result_var, style="Sub.TLabel").pack(anchor="w", pady=(1, 5))
         ttk.Style(self.root).configure("Result.Treeview", rowheight=24)
-        self.top3 = ttk.Treeview(f, style="Result.Treeview", columns=("word", "prob", "score"), show="headings", height=3)
+        panel = ttk.Frame(f)
+        panel.pack(fill="x")
+        self.transcript = tk.Text(panel, height=3, wrap="word", font=("Segoe UI", -21),
+                                  padx=10, pady=6, state="disabled")
+        self.top3 = ttk.Treeview(panel, style="Result.Treeview", columns=("word", "prob", "score"), show="headings", height=3)
         for col, txt in (("word", "Từ"), ("prob", "Xác suất tương đối"), ("score", "Điểm gốc")):
             self.top3.heading(col, text=txt)
             self.top3.column(col, width=120, anchor="center")
-        self.top3.pack(fill="x")
+        self.model_var.trace_add("write", select_model)
+        self.mode_var.trace_add("write", explain_mode)
+        if not (MODEL_CHOICES[self.model_var.get()] / "hmm_map.pkl").exists():
+            for name in TRIAL_NAMES.values():
+                if (MODEL_CHOICES[name] / "hmm_map.pkl").exists():
+                    self.model_var.set(name)
+                    break
+        select_model()
         row = self._row(f, pady=(9, 0))
         ttk.Button(row, text="Tái tổng hợp LPC + Pitch", command=self._on_resynth).pack(side="left")
         ttk.Button(row, text="Nghe bản tái tổng hợp", command=self._on_play_resynth).pack(side="left", padx=8)
@@ -517,8 +603,15 @@ class SpeechLabGUI:
                                    fill="#b13a38" if level > .98 else "#242522" if h > 1 else "#c9cac4")
 
     def _on_level(self, payload):
-        remaining, level = payload
-        self.cue.set(f"Đang thu   ·   Còn {remaining:.1f} giây")
+        kind, text, live, level = payload
+        if kind == "sample":
+            clock, label = self.cue, self.sample_clock
+        else:
+            clock, label = self.preview_time, self.preview_clock
+        clock.set(text)
+        label.configure(foreground="#b13a38" if live else "#43463f")
+        if level is None or kind != "sample":
+            return
         self._levels.append(level)
         self._paint_levels()
 
@@ -543,32 +636,45 @@ class SpeechLabGUI:
 
     # ------------------------------ device / word list ------------------------------
 
-    def _refresh_devices(self) -> None:
-        try:
-            import sounddevice as sd
+    def _watch_inputs(self):
+        if self._closing:
+            return
+        if self.mic.winfo_ismapped() and not self.dev_combo.instate(["pressed"]):
+            self._refresh_devices()
+        self.root.after(2000, self._watch_inputs)
 
-            default_idx = int(sd.default.device[0])
-        except Exception:
-            default_idx = None
+    def _choose_input(self, _event=None):
+        selected = self._current_input_device()
+        self._manual_endpoint = None if selected.get("default") else selected.get("endpoint")
+
+    def _refresh_devices(self) -> None:
+        if self._recording:
+            return
         try:
-            devices, fallback = list_input_devices()
-        except Exception as exc:  # noqa: BLE001
+            if sys.platform == "win32":
+                devices = windows_inputs()
+                chosen = next((d for d in devices if d["endpoint"] == self._manual_endpoint), None)
+                if chosen is None:
+                    self._manual_endpoint = None
+                    chosen = devices[0] if devices else None
+            else:
+                import sounddevice as sd
+                devices, _ = list_input_devices()
+                chosen = pick_default_input_device(devices, sd.default.device[0])
+        except Exception as exc:
             self.status_var.set(f"Không đọc được thiết bị audio: {exc}")
             return
-        self._devices = devices
-        self.dev_combo["values"] = [d["label"] for d in devices]
-        chosen = pick_default_input_device(devices, default_idx)
-        if chosen:
-            self.dev_var.set(chosen["label"])
-        self.status_var.set("CẢNH BÁO: mọi input bị lọc (loopback?) — hiện danh sách gốc"
-                            if fallback else "")
+        if devices != self._devices:
+            self._devices = devices
+            self.dev_combo["values"] = [d["label"] for d in devices]
+        label = chosen["label"] if chosen else ""
+        if self.dev_var.get() != label:
+            self.dev_var.set(label)
+        self.status_var.set("" if chosen else "Không tìm thấy micro")
 
     def _current_input_device(self) -> dict:
         label = self.dev_var.get()
-        for d in self._devices:
-            if d["label"] == label:
-                return d
-        return pick_default_input_device(self._devices) or {}
+        return next((d for d in self._devices if d["label"] == label), {})
 
     def _step_word(self, delta: int) -> None:
         if self._slugs and not self._recording:
@@ -651,6 +757,7 @@ class SpeechLabGUI:
         except OSError as exc:
             self.status_var.set(str(exc))
             return
+        self.trial_btn.config(text=f"Huấn luyện thử · Nam {SPEAKERS.index(self.speaker_var.get()) + 1}")
         self.counts = everyone[self.speaker_var.get()]
         try:
             self.minimum = max(3, int(self.min_var.get()))
@@ -718,6 +825,8 @@ class SpeechLabGUI:
     def _start_recording(self, seconds: float | None, kind: str, slug: str | None = None) -> None:
         if self._recording or self._closing:
             return
+        if sys.platform == "win32":
+            self._refresh_devices()
         dev = self._current_input_device()  # main thread: never read Tk vars from workers
         if not dev:
             messagebox.showerror("Thu âm", "Không có thiết bị input khả dụng.")
@@ -726,50 +835,90 @@ class SpeechLabGUI:
         self._recording = True
         self._stop_rec = False
         self._on_rec_state(True)  # main thread: flip record buttons to "Dừng"
-        threading.Thread(target=self._record_worker, args=(dev, seconds, kind, slug, self.speaker_var.get()),
+        threading.Thread(target=self._record_worker, args=(dev, seconds, kind, slug, self.speaker_var.get(), self.count_in.get()),
                          daemon=True).start()
 
-    def _record_worker(self, dev: dict, seconds: float | None, kind: str, slug: str | None, speaker: str = SPEAKERS[0]) -> None:
-        chunks: list[np.ndarray] = []
-
-        def cb(indata, frames, _t, _status) -> None:
-            chunks.append(indata.copy())
-
+    @contextmanager
+    def _capture_source(self, dev, callback):
+        if "endpoint" in dev:
+            with windows_recorder(dev["endpoint"]) as recorder:
+                yield 48000, recorder
+            return
+        stream, sr, _ = _open_input_stream(dev, callback=callback)
+        with self._stream_lock:
+            self._stream = stream
         try:
-            stream, sr, ch = _open_input_stream(dev, callback=cb)
-            with self._stream_lock:
-                self._stream = stream
             stream.start()
-            try:
-                deadline = time.monotonic() + seconds if seconds else None
-                last_chunk = 0
-                while not self._closing and not self._stop_rec:
-                    if kind == "sample" and deadline and len(chunks) > last_chunk:
-                        recent = chunks[last_chunk:]
-                        last_chunk += len(recent)
-                        peak = max(float(np.max(np.abs(c))) for c in recent if c.size)
-                        self._ui_queue.put(("level", (max(0, deadline - time.monotonic()), peak)))
-                    if deadline is not None and time.monotonic() >= deadline:
-                        break
-                    time.sleep(0.03)
-            finally:
-                with self._stream_lock:
+            yield sr, None
+        finally:
+            with self._stream_lock:
+                if self._stream is stream:
+                    self._stream = None
                     for meth in ("stop", "close"):
                         try:
                             getattr(stream, meth)()
                         except Exception:
                             pass
-                    if self._stream is stream:
-                        self._stream = None
-            data = np.concatenate(chunks, axis=0) if chunks else np.zeros((0, ch), np.float32)
+
+    def _record_worker(self, dev: dict, seconds: float | None, kind: str, slug: str | None,
+                       speaker: str = SPEAKERS[0], count_in: bool = False) -> None:
+        chunks: list[np.ndarray] = []
+        received = 0
+
+        def cb(indata, frames, _t, _status) -> None:
+            nonlocal received
+            chunks.append(indata.copy())
+            received += frames
+
+        def show(text, live=False, level=None):
+            self._ui_queue.put(("level", (kind, text, live, level)))
+
+        try:
+            if count_in:
+                start = time.monotonic()
+                for n in (3, 2, 1):
+                    show(f"Chuẩn bị  ·  Mở micro sau {n} giây")
+                    while time.monotonic() - start < 4 - n:
+                        if self._closing or self._stop_rec:
+                            return
+                        time.sleep(.02)
+            if self._closing or self._stop_rec:
+                return
+            show("Đang mở micro…")
+            with self._capture_source(dev, cb) as (sr, recorder):
+                last_chunk = 0
+                last_data = time.monotonic()
+                target = round(seconds * sr) if seconds else None
+                while not self._closing and not self._stop_rec:
+                    if recorder is not None:
+                        block = recorder.record(numframes=sr // 25)
+                        if len(block):
+                            cb(block, len(block), None, None)
+                    if len(chunks) > last_chunk:
+                        last_data = time.monotonic()
+                        recent = chunks[last_chunk:]
+                        last_chunk += len(recent)
+                        peak = max(float(np.max(np.abs(c))) for c in recent if c.size)
+                        elapsed = received / sr
+                        timer = (f"Còn {max(0, seconds - elapsed):.1f} giây" if seconds else
+                                 f"{int(elapsed // 60):02d}:{elapsed % 60:04.1f}")
+                        show(f"●  Đang thu  ·  {timer}", True, peak)
+                        if target and received >= target:
+                            break
+                    elif time.monotonic() - last_data > 5:
+                        raise RuntimeError("Micro không gửi dữ liệu. Hãy chọn lại thiết bị.")
+                    if recorder is None:
+                        time.sleep(.02)
+            if not chunks or self._closing:
+                return
+            data = np.concatenate(chunks, axis=0)[:target]
+            show(f"Đã dừng thu  ·  {len(data) / sr:.1f} giây")
             sig = resample_to_16k(data, sr)
             self._ui_queue.put(("record_done", {"kind": kind, "speaker": speaker, "slug": slug, "sig": sig,
                                                 "valid": validate_recording_signal(sig, TARGET_SR)}))
         except Exception as exc:  # noqa: BLE001
             self._ui_queue.put(("error", f"Thu âm lỗi: {type(exc).__name__}: {exc}"))
         finally:
-            self._recording = False
-            self._stop_rec = False
             self._ui_queue.put(("rec_state", False))
 
     def _on_record_done(self, p: dict) -> None:
@@ -786,6 +935,8 @@ class SpeechLabGUI:
             self._wav_sig, self._wav_path = p["sig"], path
             self._resynth_sig = None
             self._draw_wave()
+            if self.mode_var.get() == "Chuỗi số" and (MODEL_CHOICES[self.model_var.get()] / "hmm_map.pkl").is_file():
+                self._on_recognize()
             self._append_log(f"Đã thu {v['duration_s']}s -> {path.name}")
         else:
             now = datetime.now()
@@ -797,7 +948,13 @@ class SpeechLabGUI:
             self._refresh_counts()
 
     def _on_rec_state(self, recording: bool) -> None:
+        self._recording = recording
+        if not recording:
+            self._stop_rec = False
         sample = getattr(self, "_capture_kind", None) == "sample"
+        self.dev_combo.configure(state="disabled" if recording else "readonly")
+        for control in (self.refresh_btn, self.count_in_btn):
+            control.configure(state="disabled" if recording else "normal")
         self.rec_btn.config(text="Dừng thu" if recording else "Thu thử")
         self.sample_btn.config(text="Dừng thu" if recording else "●  Thu mẫu   F8",
                                style="Stop.TButton" if recording else "Main.TButton")
@@ -810,17 +967,56 @@ class SpeechLabGUI:
         if recording and sample:
             self._levels.clear()
             self._paint_levels()
-            self.cue.set("Đang mở micro…")
+        if recording:
+            text = "Chuẩn bị  ·  Mở micro sau 3 giây" if self.count_in.get() else "Đang mở micro…"
+            self._on_level((self._capture_kind, text, False, None))
+        else:
+            self.sample_clock.configure(foreground="#43463f")
+            if not sample and not self.preview_time.get().startswith("Đã dừng thu"):
+                self._on_level(("preview", "Micro đang tắt", False, None))
+
+    def _clear_result(self):
+        self._request_id = getattr(self, "_request_id", 0) + 1
+        self.result_var.set("Văn bản" if self.mode_var.get() == "Chuỗi số" else "Kết quả nhận dạng")
+        self.top3.delete(*self.top3.get_children())
+        self._set_transcript("")
+
+    def _set_transcript(self, text):
+        self.transcript.configure(state="normal")
+        self.transcript.delete("1.0", "end")
+        self.transcript.insert("1.0", text)
+        self.transcript.configure(state="disabled")
 
     def _on_recognize(self) -> None:
         if self._wav_path is None:
             messagebox.showinfo("Nhận dạng", "Chưa có WAV: mở file hoặc thu mic trước.")
             return
         wav, models_dir = self._wav_path, MODEL_CHOICES[self.model_var.get()]
+        if self.model_var.get() in TRIAL_NAMES.values() and not (models_dir / "hmm_map.pkl").is_file():
+            messagebox.showinfo("HMM thử", "Chọn người ở Thu mẫu, sau đó vào Huấn luyện và bấm Huấn luyện thử.")
+            return
+        if self.mode_var.get() == "Chuỗi số":
+            if not (models_dir / "hmm_map.pkl").exists():
+                messagebox.showinfo("Chuỗi số", "Chọn bộ mô hình đã huấn luyện hoặc bấm Huấn luyện thử.")
+                return
+            self._clear_result()
+            self.result_var.set("Đang chuyển lời nói thành văn bản…")
+            self._bg(self._sequence_run, self._request_id, self._wav_sig.copy(), models_dir)
+            return
         self.btn_recognize.config(state="disabled")
-        self._bg(self._stt_run, wav, self.mode_var.get(), models_dir)
+        self._bg(self._stt_run, wav, self.mode_var.get(), models_dir, self._request_id)
 
-    def _stt_run(self, wav: Path, mode: str, models_dir: Path) -> None:
+    def _sequence_run(self, request_id, signal, models_dir):
+        try:
+            from asr.digits import transcribe
+            from asr.hmm_map import load_model
+            model = load_model(models_dir / "hmm_map.pkl")
+            out = transcribe(signal, getattr(model, "digit_model", None))
+        except Exception as exc:
+            out = {"mode": "Chuỗi số", "error": str(exc)}
+        self._ui_queue.put(("stt_done", dict(out, request_id=request_id)))
+
+    def _stt_run(self, wav: Path, mode: str, models_dir: Path, request_id=None) -> None:
         try:
             from asr import recognize
 
@@ -840,7 +1036,7 @@ class SpeechLabGUI:
             if out.get("error"):
                 self._ui_queue.put(("error", f"Nhận dạng: {out['error']}"))
             else:
-                self._ui_queue.put(("stt_done", out))
+                self._ui_queue.put(("stt_done", dict(out, request_id=request_id)))
         except Exception as exc:  # noqa: BLE001
             self._ui_queue.put(("error", f"Nhận dạng lỗi: {type(exc).__name__}: {exc}"))
         finally:
@@ -850,6 +1046,17 @@ class SpeechLabGUI:
         self.btn_recognize.config(state="normal")
 
     def _on_stt_done(self, out: dict) -> None:
+        if out.get("request_id") not in (None, self._request_id):
+            return
+        if out.get("mode") == "Chuỗi số":
+            self.result_var.set(out["error"] if "error" in out else "Dãy số  ·  " + out["digits"])
+            self._set_transcript(out.get("text", ""))
+            return
+        if out.get("mode") == "hmm" and len(out.get("top_k", [])) == 1:
+            self.top3.delete(*self.top3.get_children())
+            self.result_var.set(f"Chỉ có một nhãn “{out['word']}” · Chưa phân biệt được từ khác")
+            self.top3.insert("", "end", values=(out["word"], "—", f"{out['score']:.1f}"))
+            return
         self.result_var.set(
             f"{out.get('word') or out.get('text', '?')}  [{out.get('text', '')}]  "
             f"{out.get('latency_ms', 0.0):.0f} ms — score {out.get('score', 0.0):.1f}")
@@ -992,6 +1199,45 @@ class SpeechLabGUI:
                                       f"Bỏ qua: {len(s['skipped'])}\n"
                                       f"Copy vào raw/: {s.get('copied_to_raw', 0)}")
 
+    def _on_trial(self):
+        if self._training or self._recording:
+            return
+        person = self.speaker_var.get()
+        self._training = True
+        self.trial_btn.configure(state="disabled")
+        self.train_btn.configure(state="disabled")
+        self.train_status.set(f"Đang huấn luyện {TRIAL_NAMES[person]}…")
+        self._bg(self._trial_worker, person)
+
+    def _trial_worker(self, person):
+        name = TRIAL_NAMES[person]
+        try:
+            from asr.trial import train_trial
+            report = train_trial(RAW_DIR / person, MODEL_CHOICES[name])
+        except Exception as exc:
+            report = {"error": str(exc)}
+        self._ui_queue.put(("trial_done", (name, report)))
+
+    def _trial_done(self, payload):
+        name, report = payload
+        self._training = False
+        self.train_btn.configure(state="normal")
+        self.trial_btn.configure(state="normal")
+        if "error" in report:
+            self.train_status.set("Chưa tạo được HMM thử")
+            self._on_error(report["error"])
+            return
+        words = [ASR_VOCAB[w] for w in report["words"]]
+        self.train_status.set(f"{name} · {len(words)} từ · {report['trained']} mẫu học")
+        self._append_log(self.train_status.get() + " — " + ", ".join(words))
+        if report["skipped"]:
+            self._append_log("Chưa đủ 3 mẫu: " + ", ".join(report["skipped"]))
+        self.model_var.set(name)
+        self.mode_var.set("Chuỗi số" if report.get("sequence") else "hmm")
+        self._show_page(2)
+        self.result_var.set("Đã học “" + words[0] + "” · Hãy thu thử hoặc mở WAV" if len(words) == 1
+                            else f"Đã học {len(words)} từ · Hãy thu thử hoặc mở WAV")
+
     def _on_train(self) -> None:
         if self._training or self._proc is not None:
             messagebox.showwarning("Train", "Đang train — chờ xong hoặc đóng app để hủy.")
@@ -1009,6 +1255,7 @@ class SpeechLabGUI:
                 messagebox.showwarning("Chưa đủ mẫu", person + "\n" +
                                        "\n".join(f"{ASR_VOCAB.get(s,s)}: {h}/{n}" for s, h, n in missing))
                 return
+        self.trial_btn.config(state="disabled")
         self.train_btn.config(state="disabled")
         self.train_status.set("Đang huấn luyện…")
         self._training = True
@@ -1063,6 +1310,7 @@ class SpeechLabGUI:
 
     def _on_train_done(self, ok: bool) -> None:
         self._training = False
+        self.trial_btn.config(state="normal")
         self.train_btn.config(state="normal")
         self.train_status.set("Đã hoàn tất" if ok else "Đã dừng. Xem nhật ký bên dưới.")
         self._refresh_counts()
@@ -1111,9 +1359,8 @@ class SpeechLabGUI:
 
     def _draw_wave(self) -> None:
         if self._resynth_sig is None:
-            self.result_var.set("Kết quả nhận dạng")
+            self._clear_result()
             self.metric_var.set("")
-            self.top3.delete(*self.top3.get_children())
         if not self._ensure_canvas():
             return
         ax = self._ax
@@ -1168,6 +1415,7 @@ class SpeechLabGUI:
             "rec_state": self._on_rec_state, "record_done": self._on_record_done,
             "wav_loaded": self._on_wav_loaded, "stt_done": self._on_stt_done,
             "resynth_done": self._on_resynth_done, "tts_done": self._on_tts_done,
+            "trial_done": self._trial_done,
             "import_done": self._on_import_done, "train_done": self._on_train_done,
             "stt_idle": self._on_stt_idle, "play": self._on_play,
         }
