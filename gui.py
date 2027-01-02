@@ -449,9 +449,15 @@ class SpeechLabGUI:
             ttk.Button(steps, text=name, command=lambda d=delta: self._step_word(d)).pack(side="left", padx=3)
     def _build_training(self, f):
         trial = self._row(f, pady=(0, 8))
+        self.trial_speaker = tk.StringVar(value=SPEAKERS[0])
+        self.trial_options = []
+        for i, person in enumerate(SPEAKERS, 1):
+            option = ttk.Radiobutton(trial, text=f"Nam {i}", value=person, variable=self.trial_speaker)
+            option.pack(side="left", padx=(0, 12))
+            self.trial_options.append(option)
         self.trial_btn = ttk.Button(trial, text="Huấn luyện thử", command=self._on_trial)
         self.trial_btn.pack(side="left")
-        ttk.Label(trial, text="HMM cho người đang chọn ở Thu mẫu · Từ có ít nhất 3 WAV hợp lệ",
+        ttk.Label(trial, text="Chỉ dùng WAV của người đã chọn · Tối thiểu 3 mẫu hợp lệ mỗi từ",
                   style="Hint.TLabel").pack(side="left", padx=10)
         ttk.Separator(f).pack(fill="x", pady=(0, 8))
         ttk.Label(f, text="Huấn luyện từ hai giọng", style="Title.TLabel").pack(anchor="w")
@@ -757,7 +763,6 @@ class SpeechLabGUI:
         except OSError as exc:
             self.status_var.set(str(exc))
             return
-        self.trial_btn.config(text=f"Huấn luyện thử · Nam {SPEAKERS.index(self.speaker_var.get()) + 1}")
         self.counts = everyone[self.speaker_var.get()]
         try:
             self.minimum = max(3, int(self.min_var.get()))
@@ -993,7 +998,7 @@ class SpeechLabGUI:
             return
         wav, models_dir = self._wav_path, MODEL_CHOICES[self.model_var.get()]
         if self.model_var.get() in TRIAL_NAMES.values() and not (models_dir / "hmm_map.pkl").is_file():
-            messagebox.showinfo("HMM thử", "Chọn người ở Thu mẫu, sau đó vào Huấn luyện và bấm Huấn luyện thử.")
+            messagebox.showinfo("HMM thử", "Vào Huấn luyện, chọn Nam 1 hoặc Nam 2 rồi bấm Huấn luyện thử.")
             return
         if self.mode_var.get() == "Chuỗi số":
             if not (models_dir / "hmm_map.pkl").exists():
@@ -1199,12 +1204,16 @@ class SpeechLabGUI:
                                       f"Bỏ qua: {len(s['skipped'])}\n"
                                       f"Copy vào raw/: {s.get('copied_to_raw', 0)}")
 
+    def _set_trial_enabled(self, enabled):
+        for control in (self.trial_btn, *self.trial_options):
+            control.configure(state="normal" if enabled else "disabled")
+
     def _on_trial(self):
         if self._training or self._recording:
             return
-        person = self.speaker_var.get()
+        person = self.trial_speaker.get()
         self._training = True
-        self.trial_btn.configure(state="disabled")
+        self._set_trial_enabled(False)
         self.train_btn.configure(state="disabled")
         self.train_status.set(f"Đang huấn luyện {TRIAL_NAMES[person]}…")
         self._bg(self._trial_worker, person)
@@ -1222,7 +1231,7 @@ class SpeechLabGUI:
         name, report = payload
         self._training = False
         self.train_btn.configure(state="normal")
-        self.trial_btn.configure(state="normal")
+        self._set_trial_enabled(True)
         if "error" in report:
             self.train_status.set("Chưa tạo được HMM thử")
             self._on_error(report["error"])
@@ -1255,7 +1264,7 @@ class SpeechLabGUI:
                 messagebox.showwarning("Chưa đủ mẫu", person + "\n" +
                                        "\n".join(f"{ASR_VOCAB.get(s,s)}: {h}/{n}" for s, h, n in missing))
                 return
-        self.trial_btn.config(state="disabled")
+        self._set_trial_enabled(False)
         self.train_btn.config(state="disabled")
         self.train_status.set("Đang huấn luyện…")
         self._training = True
@@ -1310,7 +1319,7 @@ class SpeechLabGUI:
 
     def _on_train_done(self, ok: bool) -> None:
         self._training = False
-        self.trial_btn.config(state="normal")
+        self._set_trial_enabled(True)
         self.train_btn.config(state="normal")
         self.train_status.set("Đã hoàn tất" if ok else "Đã dừng. Xem nhật ký bên dưới.")
         self._refresh_counts()

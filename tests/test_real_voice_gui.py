@@ -649,6 +649,27 @@ class TestHeadlessTkSmoke(unittest.TestCase):
             self.assertIn("0.5 giây", g.preview_time.get())
             self.assertTrue((tmp / "gui_preview.wav").exists())
 
+    def test_trial_speaker_independent_of_capture(self):
+        import gui
+
+        g = self._make_gui()
+        with mock.patch.object(g, "_bg", side_effect=lambda fn, *args: fn(*args)), \
+                mock.patch("asr.trial.train_trial", return_value={"words": ["mot"], "trained": 3, "skipped": []}) as train:
+            for i in (1, 0):
+                person = gui.SPEAKERS[i]
+                g._choose_voice(gui.SPEAKERS[1-i])
+                g._show_page(1)
+                g.trial_options[i].invoke()
+                g._refresh_counts()
+                g.trial_btn.invoke()
+                self.assertTrue(all(b.instate(["disabled"]) for b in g.trial_options))
+                train.assert_called_once_with(gui.RAW_DIR / person, gui.ROOT / "asr" / "models_trial" / person)
+                train.reset_mock()
+                g._poll_queue()
+                self.assertEqual(g.model_var.get(), gui.TRIAL_NAMES[person])
+                self.assertEqual(g.speaker_var.get(), gui.SPEAKERS[1-i])
+                self.assertTrue(all(not b.instate(["disabled"]) for b in g.trial_options))
+
     def test_windows_live_inputs(self):
         import types
 

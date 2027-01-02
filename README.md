@@ -28,7 +28,7 @@ Mỗi người thu **22 từ × 20 lần = 440 file WAV**. Xem [danh sách từ,
 
 ## Thử sớm với một người
 
-Chọn **Nam 1** hoặc **Nam 2** ở **Thu mẫu**, rồi vào **Huấn luyện** và bấm **Huấn luyện thử**. Mỗi từ cần ít nhất 3 bản ghi khác nhau sau khi lọc. Chế độ này tự chọn các từ đủ mẫu của người đó, lưu HMM riêng trong `asr/models_trial/` và mở **Nhận dạng**. Khi đã học được ít nhất hai chữ số, GUI chọn **Chuỗi số**. Với một từ, chọn **hmm**, thu thử rồi bấm **Nhận dạng**.
+Trong **Huấn luyện**, chọn **Nam 1** hoặc **Nam 2** rồi bấm **Huấn luyện thử**. Lựa chọn này độc lập với **Thu mẫu**. Nam 1 chỉ dùng WAV trong `data/real_voice/raw/speaker_01/`, Nam 2 chỉ dùng WAV trong `data/real_voice/raw/speaker_02/`. Mỗi từ cần ít nhất 3 bản ghi khác nhau sau khi lọc. Chế độ này tự chọn các từ đủ mẫu của người đó, lưu HMM riêng trong `asr/models_trial/` và mở **Nhận dạng**. Khi đã học được ít nhất hai chữ số, GUI chọn **Chuỗi số**. Với một từ, chọn **hmm**, thu thử rồi bấm **Nhận dạng**.
 
 ### Đọc dãy số
 
