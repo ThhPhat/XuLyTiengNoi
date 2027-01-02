@@ -259,7 +259,7 @@ class SpeechLabGUI:
         if auto_start_poll:
             root.after(50, self._poll_queue)
             if sys.platform == "win32":
-                root.after(2000, self._watch_inputs)
+                pass
 
     # ------------------------------- UI construction -------------------------------
 
@@ -657,7 +657,7 @@ class SpeechLabGUI:
         if self._recording:
             return
         try:
-            if sys.platform == "win32":
+            if False:
                 devices = windows_inputs()
                 chosen = next((d for d in devices if d["endpoint"] == self._manual_endpoint), None)
                 if chosen is None:
@@ -666,7 +666,7 @@ class SpeechLabGUI:
             else:
                 import sounddevice as sd
                 devices, _ = list_input_devices()
-                chosen = pick_default_input_device(devices, sd.default.device[0])
+                chosen = next((d for d in devices if d["label"] == self.dev_var.get()), None) or pick_default_input_device(devices, sd.default.device[0])
         except Exception as exc:
             self.status_var.set(f"Không đọc được thiết bị audio: {exc}")
             return
